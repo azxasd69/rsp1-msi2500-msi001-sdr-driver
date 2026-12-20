@@ -1,7 +1,8 @@
 param(
     [ValidateSet('Install', 'Restore', 'Verify')]
     [string]$Action = 'Verify',
-    [string]$BackupDirectory = ''
+    [string]$BackupDirectory = '',
+    [switch]$PassThru
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,7 @@ $serviceExe = Join-Path $target 'sdrplay_apiService.exe'
 $payload = Join-Path $PSScriptRoot 'payload'
 $backupRoot = Join-Path $env:ProgramData 'RSP1SDRDriver\backups'
 $registryPath = 'SOFTWARE\SDRplay\Service\API'
+$registryPaths = @('SOFTWARE\SDRplay', 'SOFTWARE\SDRplay\Service', $registryPath)
 $registryValues = @{ Install_Dir = (Join-Path $target 'API'); Version = '3.15'; Release_Type = 'Stable'; SubVersion = '1' }
 $views = if ([Environment]::Is64BitOperatingSystem) { @('Registry32', 'Registry64') } else { @('Registry32') }
 $payloadFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | ForEach-Object {
@@ -81,6 +83,60 @@ function Get-RegistryBackup {
     }
 }
 
+function Get-RegistryKeyBackup {
+    foreach ($view in $views) {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
+        try {
+            foreach ($path in $registryPaths) {
+                $key = $base.OpenSubKey($path)
+                [pscustomobject]@{ View=$view; Path=$path; Existed=[bool]$key }
+                if ($key) { $key.Dispose() }
+            }
+        } finally { $base.Dispose() }
+    }
+}
+
+function Remove-CreatedRegistryKeys($state) {
+    foreach ($view in $views) {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
+        try {
+            for ($i = $registryPaths.Count - 1; $i -ge 0; $i--) {
+                $path = $registryPaths[$i]
+                $entry = @($state.RegistryKeys | Where-Object { $_.View -eq $view -and $_.Path -eq $path })
+                if ($entry.Count -ne 1 -or $entry[0].Existed) { continue }
+                $key = $base.OpenSubKey($path)
+                if (-not $key) { continue }
+                try { $empty = $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0 }
+                finally { $key.Dispose() }
+                if ($empty) { $base.DeleteSubKey($path, $false) }
+            }
+        } finally { $base.Dispose() }
+    }
+}
+
+function Get-PayloadDirectories {
+    $paths = @($target)
+    foreach ($relative in $payloadFiles) {
+        $path = Split-Path -Parent (LocalFile $target $relative)
+        while ($path -ne $target) {
+            $paths += $path
+            $path = Split-Path -Parent $path
+        }
+    }
+    $paths | Sort-Object -Unique
+}
+
+function Remove-CreatedDirectories($state) {
+    $knownPaths = @(Get-PayloadDirectories)
+    foreach ($entry in @($state.Directories | Sort-Object { $_.Path.Length } -Descending)) {
+        if ($entry.Existed -or $entry.Path -notin $knownPaths) { continue }
+        if ((Test-Path -LiteralPath $entry.Path -PathType Container) -and
+            -not (Get-ChildItem -LiteralPath $entry.Path -Force | Select-Object -First 1)) {
+            Remove-Item -LiteralPath $entry.Path
+        }
+    }
+}
+
 function Set-ApiRegistration($backup, [bool]$restore) {
     foreach ($view in $views) {
         $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
@@ -129,10 +185,12 @@ function Restore-Installation($state, [string]$directory, [bool]$automaticRollba
         } elseif (Test-Path -LiteralPath $dest -PathType Leaf) { Remove-Item -LiteralPath $dest -Force }
     }
     Set-ApiRegistration $state.Registry $true
+    Remove-CreatedRegistryKeys $state
     if (-not $state.ServiceExisted -and $existing) {
         & sc.exe delete $serviceName | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'Could not remove the service registration.' }
     } elseif ($state.ServiceWasRunning) { Start-DriverService }
+    Remove-CreatedDirectories $state
     Write-Output "Runtime restored from $directory"
 }
 
@@ -150,6 +208,10 @@ if ($existing -and $existing.StartMode -eq 'Disabled') { throw 'The existing ser
 $wasRunning = $existing -and $existing.State -eq 'Running'
 if ($existing -and $existing.State -notin @('Running', 'Stopped')) { throw 'Wait for the existing service to reach Running or Stopped.' }
 $registryBackup = @(Get-RegistryBackup)
+$registryKeyBackup = @(Get-RegistryKeyBackup)
+$directoryBackup = @(Get-PayloadDirectories | ForEach-Object {
+    [pscustomobject]@{Path=$_; Existed=(Test-Path -LiteralPath $_ -PathType Container)}
+})
 $directory = Join-Path $backupRoot ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $directory -Force | Out-Null
 Stop-DriverService
@@ -168,7 +230,7 @@ try {
         }
         [pscustomobject]@{Relative=$relative; Existed=[bool]$existed; OldHash=$hash; NewHash=(Get-FileHash -LiteralPath $source).Hash}
     }
-    $state = [pscustomobject]@{Version=$package.version; Architecture=$package.architecture; Target=$target; Files=@($files); Registry=$registryBackup; ServiceExisted=[bool]$existing; ServiceWasRunning=[bool]$wasRunning}
+    $state = [pscustomobject]@{Version=$package.version; Architecture=$package.architecture; Target=$target; Files=@($files); Registry=$registryBackup; RegistryKeys=$registryKeyBackup; Directories=$directoryBackup; ServiceExisted=[bool]$existing; ServiceWasRunning=[bool]$wasRunning}
     $state | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $directory 'state.json') -Encoding UTF8
 } catch {
     if ($wasRunning) { Start-DriverService }
@@ -198,3 +260,4 @@ try {
 Write-Output "Installed $($package.version) to $target"
 Write-Output "BackupDirectory: $directory"
 Write-Output 'The WinUSB device binding is separate; see INSTALL.md.'
+if ($PassThru) { [pscustomobject]@{BackupDirectory=$directory} }

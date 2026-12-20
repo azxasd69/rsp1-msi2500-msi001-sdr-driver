@@ -173,7 +173,23 @@ private:
 
 std::uint64_t makeId(libusb_device *d)
 {
-    return (static_cast<std::uint64_t>(libusb_get_bus_number(d)) << 8) | libusb_get_device_address(d);
+    const auto bus = libusb_get_bus_number(d);
+    const auto address = libusb_get_device_address(d);
+#if defined(_WIN32)
+    // Virtual USB controllers can report address zero for both the hub and
+    // attached devices. In that case the port chain identifies the device.
+    if (address == 0) {
+        std::uint8_t ports[7]{};
+        const int count = libusb_get_port_numbers(d, ports, sizeof ports);
+        if (count >= 0) {
+            std::uint64_t id = static_cast<std::uint64_t>(bus) << 56;
+            for (int i = 0; i < count; ++i)
+                id |= static_cast<std::uint64_t>(ports[i]) << (48 - 8 * i);
+            return id;
+        }
+    }
+#endif
+    return (static_cast<std::uint64_t>(bus) << 8) | address;
 }
 
 class LibusbEnumerator final : public UsbEnumerator {
@@ -263,6 +279,13 @@ public:
         int rc = LIBUSB_ERROR_NO_DEVICE;
         for (ssize_t i = 0; i < n; ++i) {
             if (makeId(list[i]) != info.opaqueId) continue;
+            libusb_device_descriptor desc{};
+            if (libusb_get_device_descriptor(list[i], &desc) != 0 || desc.idVendor != info.vid ||
+                desc.idProduct != info.pid)
+                continue;
+#if defined(_WIN32)
+            if (info.deviceAddress == 0 && libusb_get_port_number(list[i]) != info.portNumber) continue;
+#endif
             libusb_device_handle *h = nullptr;
             rc = libusb_open(list[i], &h);
             if (rc == 0) dev = std::make_unique<LibusbDevice>(h);

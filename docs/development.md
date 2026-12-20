@@ -55,3 +55,13 @@ The scripts exercise the installed service. They do not automatically replace it
 ## Other platforms
 
 The upstream source tree includes Linux, macOS and Android platform layers. The current enhanced tree has been freshly built and tested on Windows. The original upstream Linux build instructions are retained in [the upstream README](../sources/openrsp-3.15.2-49-src/README); other platforms require their own verification.
+
+## Windows release packaging
+
+With both Windows builds, DIAG=1 firmware and the original libusb source archive available, install Python `pefile` and Inno Setup 7. Check out the release tag with a clean worktree, then run:
+
+```powershell
+python scripts/package-release.py --version v0.1.1 --iscc 'C:\tools\Inno Setup 7\ISCC.exe'
+```
+
+The script generates both runtime ZIPs, both native-architecture setup executables, the corresponding source ZIP and `SHA256SUMS.txt` under `build/release-v0.1.1/assets/`. The [installer design and test report](windows-installer.md) explains the setup and rollback paths.

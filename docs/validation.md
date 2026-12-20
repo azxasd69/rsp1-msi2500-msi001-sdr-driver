@@ -27,3 +27,9 @@ The freshly built binaries were not installed into Windows or exercised with a r
 ## v0.1.0 release packaging
 
 The upstream WinUSB helper was built for x64 and x86 and its usage command checked. The WinUSB INF matches the official OpenRSP 3.15.2-49 Windows archive. The runtime package verifier was run under Windows PowerShell against an extracted x64 preflight ZIP and correctly rejected a deliberately corrupted firmware file. The release packaging process verifies each archive's complete file list, byte contents and SHA-256 manifest. The runtime installation and rollback actions and optional WinUSB binding were not executed on the development computer.
+
+## v0.1.1 Windows setup and receiver validation
+
+Both Windows architectures were rebuilt after correcting libusb device identity on the address-zero virtual USB controller. The PE architecture, all 24 DLL export ordinals, all three DIAG=1 firmware hashes and the offline firmware-diagnostic and notch-bank tests passed. Native Inno Setup executables were built and tested on SDR-free Windows 10 x64 and x86 VM baselines. Both guest installations, WinUSB binding, real receiver bulk acquisition and clean-install rollback passed. The x86 upgrade and rollback over v0.1.0 preserved the original service executable, registry value, stopped state and WinUSB binding. A deliberate payload modification was rejected on uninstall and succeeded on retry after restoring the original file.
+
+The detailed [Windows setup test report](windows-installer.md) records measured rates, virtual ISO limitations, the firmware cold-start scope and guest signature-enforcement conditions.

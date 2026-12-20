@@ -5,8 +5,10 @@ import hashlib
 import io
 import json
 from pathlib import Path, PurePosixPath
+import re
 import runpy
 import subprocess
+import tempfile
 import zipfile
 
 import pefile
@@ -61,10 +63,12 @@ def runtime_files(architecture, version, authors):
     files = {
         "INSTALL.md": (ROOT / "packaging/windows/INSTALL.md").read_bytes(),
         "Install.ps1": (ROOT / "packaging/windows/Install.ps1").read_bytes(),
+        "Setup.ps1": (ROOT / "packaging/windows/Setup.ps1").read_bytes(),
         "Verify-Package.ps1": (ROOT / "packaging/windows/Verify-Package.ps1").read_bytes(),
         "SOURCE.md": (ROOT / "packaging/windows/SOURCE.md").read_bytes(),
         "LICENSE": (ROOT / "LICENSE").read_bytes(),
         "LICENSES/LGPL-2.1.txt": (ROOT / "LICENSES/LGPL-2.1.txt").read_bytes(),
+        "LICENSES/InnoSetup.txt": (ROOT / "LICENSES/InnoSetup.txt").read_bytes(),
         "LICENSES/libusb-AUTHORS.txt": authors,
         "NOTICE.md": (ROOT / "NOTICE.md").read_bytes(),
         "PACKAGE.json": (json.dumps({"version": version, "architecture": architecture, "api": "3.15", "firmware": "diag1"}, indent=2) + "\n").encode(),
@@ -96,12 +100,28 @@ def runtime_files(architecture, version, authors):
     return files
 
 
+def build_setup(iscc, package, output, version, architecture):
+    with tempfile.TemporaryDirectory(prefix="setup-", dir=output.parent) as temp:
+        with zipfile.ZipFile(package) as archive:
+            archive.extractall(temp)
+        subprocess.run([
+            str(iscc), f"/DVersion={version}", f"/DArch={architecture}",
+            f"/DPackage={temp}", f"/DOutputDir={output.parent}", f"/DOutputName={output.stem}",
+            str(ROOT / "packaging/windows/Setup.iss"),
+        ], check=True, cwd=ROOT)
+    check_pe_data(output.read_bytes(), architecture)
+    print(f"Verified setup PE: {output.name} ({output.stat().st_size} bytes)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="v0.1.0", choices=["v0.1.0"])
-    parser.add_argument("--output", type=Path, default=ROOT / "build/release-v0.1.0/assets")
+    parser.add_argument("--version", default="v0.1.1")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--iscc", type=Path, default=Path("ISCC.exe"))
     parser.add_argument("--libusb-archive", type=Path, default=ROOT / "build/_deps/libusb-1.0.30.tar.bz2")
     args = parser.parse_args()
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", args.version):
+        parser.error("--version must be a version tag such as v0.1.1")
     checks = runpy.run_path(str(ROOT / "scripts/verify-build.py"))
     for arch, machine in MACHINES.items():
         checks["check_pe"](ROOT / "build/windows" / arch, machine)
@@ -119,7 +139,7 @@ def main():
     tag_commit = subprocess.check_output(["git", "rev-parse", f"{args.version}^{{commit}}"], cwd=ROOT, text=True).strip()
     if commit != tag_commit or subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
         raise ValueError("Create a clean commit and a matching release tag before packaging")
-    output = args.output.resolve()
+    output = (args.output or ROOT / f"build/release-{args.version}/assets").resolve()
     output.mkdir(parents=True, exist_ok=True)
     assets = []
     for architecture in MACHINES:
@@ -127,6 +147,9 @@ def main():
         files = runtime_files(architecture, args.version, authors)
         checked_archive(path, files)
         assets.append(path)
+        setup = output / f"{PREFIX}-{args.version}-windows-{architecture}-setup.exe"
+        build_setup(args.iscc, path, setup, args.version, architecture)
+        assets.append(setup)
     source_archive = subprocess.check_output(["git", "archive", "--format=zip", "--prefix=project/", commit], cwd=ROOT)
     with zipfile.ZipFile(io.BytesIO(source_archive)) as archive:
         sources = {i.filename: archive.read(i) for i in archive.infolist() if not i.is_dir()}

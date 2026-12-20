@@ -603,9 +603,11 @@ int main(int argc, char** argv)
         std::sort(threadPct.begin(), threadPct.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
     }
 
+    bool teardownFailed = false;
     {
         auto errEvent = [&](const char* call, sdrplay_api_ErrT code) {
             if (code == sdrplay_api_Success) return;
+            teardownFailed = true;
             const char* msg = api.GetErrorString ? api.GetErrorString(code) : nullptr;
             char f[256];
             snprintf(f, sizeof(f), "\"call\":\"%s\",\"code\":%d,\"msg\":\"%s\"", call, static_cast<int>(code),
@@ -727,5 +729,5 @@ int main(int argc, char** argv)
             f << eb << "\n";
         }
     }
-    return 0;
+    return recv > 0 && !ctx.stop.load() && !teardownFailed ? 0 : 1;
 }

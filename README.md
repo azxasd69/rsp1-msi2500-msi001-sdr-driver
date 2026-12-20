@@ -9,7 +9,7 @@
 
 Built on [OpenRSP 3.15.2-49](https://openrsp.dev/), this independent fork improves the RSP1 streaming pipeline, adds firmware-level USB diagnostics, and provides a configurable digital filter for internal RF spurs.
 
-[Quick start](#quick-start) · [Hardware support](#hardware-support) · [Benchmarks](#measured-results) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
+[Download](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/latest) · [Quick start](#quick-start) · [Hardware support](#hardware-support) · [Benchmarks](#measured-results) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
 ## Why use it?
 
@@ -45,7 +45,7 @@ The service owns the receiver and processes I/Q before delivering samples to the
 
 ## Quick start
 
-Ready-to-use Windows ZIP packages are available from the [v0.1.0 release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.1.0). Each contains the service, API libraries, prebuilt firmware, checksum verification, and an English installation guide; choose the package for your Windows architecture. See [installation and rollback](packaging/windows/INSTALL.md).
+Download the Windows x64 or x86 Setup executable from the [latest release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/latest). Close SDR applications, unplug the receiver and run setup as administrator. The wizard installs the service, API libraries and firmware, offers optional WinUSB binding, and registers a Windows Apps entry for rollback. ZIP packages remain available for manual installation. See [installation and rollback](packaging/windows/INSTALL.md).
 
 Install PowerShell 7, CMake, Ninja, MinGW-w64 with POSIX threads, SDCC and binutils. Use matching x64 and i686 MinGW-w64 toolchains for both architectures.
 
@@ -91,6 +91,7 @@ These are observations from specific configurations and one physical RSP1-compat
 | Optimizations and spur suppression | [DSP](docs/dsp.md) |
 | Build and test instructions | [Development](docs/development.md) |
 | Verified build results and limits | [Validation](docs/validation.md) |
+| Windows installer design and VM test results | [Windows installer](docs/windows-installer.md) |
 | Remaining work | [Roadmap](docs/ROADMAP.md) |
 
 The source components, original upstream notices and third-party attributions are listed in [NOTICE.md](NOTICE.md). The OpenRSP-derived code is distributed under [GPL-3.0 or later](LICENSE).
