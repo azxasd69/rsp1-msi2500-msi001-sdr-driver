@@ -23,3 +23,7 @@ The SDCC build emitted existing warnings about const objects in code memory and 
 - `dsp_profile --mode check --fs 10000000 --parunpack 1` — zero mismatches on both architectures.
 
 The freshly built binaries were not installed into Windows or exercised with a receiver during this audit. Previous measurements on a working RSP1 are retained under [stability](stability.md) and [DSP](dsp.md), with selected small summaries in `analysis/bench/results`. Other models and platforms still require their own hardware validation.
+
+## v0.1.0 release packaging
+
+The upstream WinUSB helper was built for x64 and x86 and its usage command checked. The WinUSB INF matches the official OpenRSP 3.15.2-49 Windows archive. The runtime package verifier was run under Windows PowerShell against an extracted x64 preflight ZIP and correctly rejected a deliberately corrupted firmware file. The release packaging process verifies each archive's complete file list, byte contents and SHA-256 manifest. The runtime installation and rollback actions and optional WinUSB binding were not executed on the development computer.

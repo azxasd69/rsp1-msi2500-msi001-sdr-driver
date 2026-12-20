@@ -30,3 +30,4 @@
 *.cat binary
 *.png binary
 *.svg text eol=lf
+packaging/windows/openrsp_winusb.inf -text

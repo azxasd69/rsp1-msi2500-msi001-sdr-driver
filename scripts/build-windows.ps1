@@ -45,7 +45,7 @@ try {
         if ($LibusbSource) { $options += "-DSDRPLAY_WINDOWS_LIBUSB_SRC=$LibusbSource" }
         & cmake @options
         if ($LASTEXITCODE -ne 0) { throw "CMake configuration failed for $arch." }
-        & cmake --build $build --target sdrplay_api sdrplay_apiService --parallel $Jobs
+        & cmake --build $build --target sdrplay_api sdrplay_apiService openrsp_winusb --parallel $Jobs
         if ($LASTEXITCODE -ne 0) { throw "Windows build failed for $arch." }
         foreach ($file in 'sdrplay_api.dll', 'sdrplay_apiService.exe') {
             $artifact = Join-Path $build $file

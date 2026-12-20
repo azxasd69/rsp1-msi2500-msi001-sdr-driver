@@ -1,0 +1,78 @@
+; openrsp_winusb.inf - binds the inbox WinUSB driver (winusb.sys) to SDRplay RSP receivers.
+; Part of OpenRSP (GPL-3.0-or-later). Windows 10 and later.
+;
+; No driver binary of ours: the package is this INF and a catalog. The catalog is not shipped;
+; openrsp_winusb.exe creates it on the PC it installs on and signs it with a certificate made for
+; that one signature, whose private key it deletes straight away (the libwdi/Zadig scheme). See
+; packaging/windows/README.md, "USB driver".
+;
+; The hardware IDs are the PIDs of system/linux/66-sdrplay.rules. 0x2500 is also the PID the ROM
+; loader of some newer units shows after a soft reboot (docs/firmware/STATUS.md). The ROM loader
+; and our firmware enumerate with the same VID/PID, so one binding covers both stages.
+; Keep the list in step with kHwids in src/tools/openrsp_winusb/openrsp_winusb.c
+; (packaging/windows/check_layout.sh checks all three).
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49F0-BC3D-A4FF138216D6}
+Provider    = %ProviderName%
+CatalogFile = openrsp_winusb.cat
+DriverVer   = 12/07/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%ProviderName% = OpenRSP,NTx86,NTamd64,NTarm64
+
+[OpenRSP.NTx86]
+%RSP1.Desc%    = USB_Install, USB\VID_1DF7&PID_2500
+%RSP1A.Desc%   = USB_Install, USB\VID_1DF7&PID_3000
+%RSP2.Desc%    = USB_Install, USB\VID_1DF7&PID_3010
+%RSPduo.Desc%  = USB_Install, USB\VID_1DF7&PID_3020
+%RSPdx.Desc%   = USB_Install, USB\VID_1DF7&PID_3030
+%RSP1B.Desc%   = USB_Install, USB\VID_1DF7&PID_3050
+%RSPdxR2.Desc% = USB_Install, USB\VID_1DF7&PID_3060
+
+[OpenRSP.NTamd64]
+%RSP1.Desc%    = USB_Install, USB\VID_1DF7&PID_2500
+%RSP1A.Desc%   = USB_Install, USB\VID_1DF7&PID_3000
+%RSP2.Desc%    = USB_Install, USB\VID_1DF7&PID_3010
+%RSPduo.Desc%  = USB_Install, USB\VID_1DF7&PID_3020
+%RSPdx.Desc%   = USB_Install, USB\VID_1DF7&PID_3030
+%RSP1B.Desc%   = USB_Install, USB\VID_1DF7&PID_3050
+%RSPdxR2.Desc% = USB_Install, USB\VID_1DF7&PID_3060
+
+[OpenRSP.NTarm64]
+%RSP1.Desc%    = USB_Install, USB\VID_1DF7&PID_2500
+%RSP1A.Desc%   = USB_Install, USB\VID_1DF7&PID_3000
+%RSP2.Desc%    = USB_Install, USB\VID_1DF7&PID_3010
+%RSPduo.Desc%  = USB_Install, USB\VID_1DF7&PID_3020
+%RSPdx.Desc%   = USB_Install, USB\VID_1DF7&PID_3030
+%RSP1B.Desc%   = USB_Install, USB\VID_1DF7&PID_3050
+%RSPdxR2.Desc% = USB_Install, USB\VID_1DF7&PID_3060
+
+; WinUSB on Windows 8 and later, without the KMDF/WinUSB co-installers (both are inbox).
+[USB_Install]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[USB_Install.HW]
+AddReg = Dev_AddReg
+
+; libusb finds WinUSB devices whatever their interface GUID; this one is OpenRSP's own.
+[Dev_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{AA729368-D150-4359-91C0-003A0310978F}"
+
+[Strings]
+ProviderName  = "OpenRSP"
+RSP1.Desc     = "RSP1 (OpenRSP WinUSB)"
+RSP1A.Desc    = "RSP1A (OpenRSP WinUSB)"
+RSP2.Desc     = "RSP2 (OpenRSP WinUSB)"
+RSPduo.Desc   = "RSPduo (OpenRSP WinUSB)"
+RSPdx.Desc    = "RSPdx (OpenRSP WinUSB)"
+RSP1B.Desc    = "RSP1B (OpenRSP WinUSB)"
+RSPdxR2.Desc  = "RSPdx-R2 (OpenRSP WinUSB)"

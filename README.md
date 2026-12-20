@@ -45,6 +45,8 @@ The service owns the receiver and processes I/Q before delivering samples to the
 
 ## Quick start
 
+Ready-to-use Windows ZIP packages are available from the [v0.1.0 release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.1.0). Each contains the service, API libraries, prebuilt firmware, checksum verification, and an English installation guide; choose the package for your Windows architecture. See [installation and rollback](packaging/windows/INSTALL.md).
+
 Install PowerShell 7, CMake, Ninja, MinGW-w64 with POSIX threads, SDCC and binutils. Use matching x64 and i686 MinGW-w64 toolchains for both architectures.
 
 Build from the repository root:
@@ -66,7 +68,7 @@ python -m pip install -r requirements.txt
 python scripts/verify-build.py
 ```
 
-For detailed prerequisites, firmware configurations and safe deployment, see the [development guide](docs/development.md). This is a source project; the Windows driver/service registration and vendor installation package are separate runtime prerequisites.
+For detailed prerequisites, firmware configurations and source builds, see the [development guide](docs/development.md). The release ZIP includes runtime setup and rollback commands and an optional WinUSB binding helper; see the [installation guide](packaging/windows/INSTALL.md).
 
 ## Measured results
 

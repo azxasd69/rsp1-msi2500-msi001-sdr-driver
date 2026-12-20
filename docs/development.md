@@ -40,7 +40,7 @@ analysis/bench/dsp_profile.exe --mode check --fs 10000000 --parunpack 1
 
 ## Runtime deployment and hardware tests
 
-A Windows runtime installation needs the compatible WinUSB device interface, service registration, matching client API library and firmware set. This source repository does not ship the vendor installer, driver files or registration package. The upstream [OpenRSP project](https://openrsp.dev/) provides installation resources. Keep a backup of an existing installation before making a deliberate runtime change. Stop the service and close client applications before replacing selected binaries. Match client DLL architecture to the client application and copy the complete firmware set with its manifest. Restart the service and verify device enumeration before measuring streaming.
+A Windows runtime installation needs the compatible WinUSB device interface, service registration, matching client API library and firmware set. The [release installation guide](../packaging/windows/INSTALL.md) describes the packaged runtime setup, backup/restore and optional upstream WinUSB helper. The upstream [OpenRSP project](https://openrsp.dev/) also provides installation resources. Match client DLL architecture to the client application and verify device enumeration before measuring streaming.
 
 With an available receiver and installed service, run:
 
