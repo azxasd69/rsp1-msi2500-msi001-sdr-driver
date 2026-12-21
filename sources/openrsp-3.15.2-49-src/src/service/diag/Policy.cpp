@@ -145,6 +145,15 @@ bool PolicyEngine::findLease(std::uint32_t id, std::uint32_t connId, Lease &out)
     return false;
 }
 
+bool PolicyEngine::leaseOwnedBy(std::uint32_t connId, std::uint16_t slot, std::uint32_t generation,
+                                std::uint64_t now) const
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const Lease &l : leases_)
+        if (l.connId == connId && l.slot == slot && l.generation == generation && l.expiresMs > now) return true;
+    return false;
+}
+
 bool PolicyEngine::leaseActiveForSlot(std::uint16_t slot, std::uint64_t now, std::uint32_t &leaseId) const
 {
     std::lock_guard<std::mutex> lk(mtx_);

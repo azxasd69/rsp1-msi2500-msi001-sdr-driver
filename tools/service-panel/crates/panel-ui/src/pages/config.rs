@@ -65,7 +65,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         .color(MUTED),
                     );
                     if let Some(reason) = &diag.reason {
-                        ui.label(RichText::new(reason).size(11.5).color(MUTED));
+                        ui.label(RichText::new(i18n::localize_message(l, reason)).size(11.5).color(MUTED));
                     }
                 });
                 return;
@@ -74,10 +74,17 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                 card(ui, |ui| {
                     warning_banner(
                         ui,
-                        l.pick(
-                            "Служба не поддерживает запись настроек или прав недостаточно.",
-                            "The service does not support applying settings or access is insufficient.",
-                        ),
+                        if !diag.capabilities.l1_allowed() {
+                            l.pick(
+                                "Режим просмотра. Для записи перезапустите панель от имени администратора.",
+                                "Read-only mode. Restart the panel as administrator to apply changes.",
+                            )
+                        } else {
+                            l.pick(
+                                "Служба не поддерживает запись настроек.",
+                                "This service does not support applying settings.",
+                            )
+                        },
                     );
                 });
                 ui.add_space(10.0);
@@ -224,7 +231,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     },
                 );
                 let fw = ((ui.available_width() - 32.0) / 3.0).clamp(150.0, 280.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,

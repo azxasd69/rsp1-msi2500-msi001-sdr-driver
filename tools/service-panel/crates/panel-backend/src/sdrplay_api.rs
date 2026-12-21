@@ -1,16 +1,26 @@
 //! Динамическая загрузка клиентской API 3.15 (sdrplay_api.dll) без линковки.
-//! Раскладка DeviceT соответствует installed/include/sdrplay_api.h (64-бит, 96 байт).
+//! Раскладка DeviceT соответствует installed/include/sdrplay_api.h (Windows x86/x64, 96 байт).
 
 use std::collections::VecDeque;
-use std::ffi::{c_char, c_void, CStr, CString};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::{c_char, c_void, CStr, CString, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HMODULE};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, SHGetKnownFolderPath,
+};
 
 use crate::DeviceBackend;
 use panel_domain::diag::DeviceParamsView;
@@ -100,7 +110,8 @@ pub struct DeviceParamsT {
     pub rx_channel_b: *mut c_void,
 }
 
-const _: () = assert!(std::mem::size_of::<DeviceParamsT>() == 24);
+const _: () =
+    assert!(std::mem::size_of::<DeviceParamsT>() == 3 * std::mem::size_of::<*mut c_void>());
 
 type StreamCb = unsafe extern "C" fn(*mut i16, *mut i16, *mut c_void, u32, u32, *mut c_void);
 type EventCb = unsafe extern "C" fn(i32, i32, *mut c_void, *mut c_void);
@@ -113,7 +124,8 @@ pub struct CallbackFnsT {
     pub event: Option<EventCb>,
 }
 
-const _: () = assert!(std::mem::size_of::<CallbackFnsT>() == 24);
+const _: () =
+    assert!(std::mem::size_of::<CallbackFnsT>() == 3 * std::mem::size_of::<*mut c_void>());
 
 /// Смещения полей sdrplay_api 3.15 (проверены пробой C++ по installed/include).
 const OFF_DEV_PPM: usize = 0;
@@ -417,12 +429,21 @@ unsafe fn read_params_view(dev: *mut c_void, rx_a: *mut c_void) -> DeviceParamsV
 
 impl Api {
     pub fn load(path: &Path) -> Result<Self, String> {
+        if !path.is_absolute() {
+            return Err("Не найден установленный SDRplay API (абсолютный путь обязателен)".into());
+        }
         let wide: Vec<u16> = path
             .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        let module = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if module.is_null() {
             return Err(format!(
                 "не удалось загрузить {}: {}",
@@ -723,7 +744,11 @@ fn _layout_probe_offsets(dev: *mut c_void, rx: *mut c_void) {
 impl Drop for Api {
     fn drop(&mut self) {
         if self.opened {
-            unsafe { (self.close)() };
+            if unsafe { (self.close)() } != 0 {
+                // A failed Close may leave native API threads running. Retain
+                // the module until this process exits instead of unloading code.
+                return;
+            }
             self.opened = false;
         }
         if !self.module.is_null() {
@@ -733,28 +758,104 @@ impl Drop for Api {
     }
 }
 
-/// Путь к клиентской DLL x64: переменная SDRPLAY_API_DLL, установленный стек,
-/// затем DLL рядом с исполняемым файлом.
+/// Elevated panels only load the installed API. On a non-elevated development
+/// process, an explicit absolute override or a side-by-side DLL is also supported.
 pub fn locate_dll() -> PathBuf {
-    if let Ok(p) = std::env::var("SDRPLAY_API_DLL") {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
+    let elevated = process_elevated();
+    let arch = if cfg!(target_pointer_width = "64") {
+        "x64"
+    } else {
+        "x86"
+    };
+    let build_arch = if cfg!(target_pointer_width = "64") {
+        "win64"
+    } else {
+        "win32"
+    };
+    let mut candidates = Vec::new();
+    if !elevated {
+        if let Some(path) = std::env::var_os("SDRPLAY_API_DLL").map(PathBuf::from) {
+            if path.is_absolute() {
+                return path;
+            }
         }
     }
-    let mut candidates = vec![PathBuf::from(
-        r"C:\Program Files\SDRplay\API\x64\sdrplay_api.dll",
-    )];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("sdrplay_api.dll"));
-            candidates.push(dir.join("api").join("win64").join("sdrplay_api.dll"));
+    // The registered service's exact executable path identifies the active
+    // installation even from a WOW64 process. It is an HKLM service setting.
+    if let Some(image) = crate::scm::service_image_path() {
+        let path = PathBuf::from(image.trim().trim_matches('"'));
+        if path.is_absolute()
+            && path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("sdrplay_apiService.exe"))
+        {
+            if let Some(dir) = path.parent() {
+                candidates.push(dir.join("API").join(arch).join("sdrplay_api.dll"));
+            }
+        }
+    }
+    // A native x64 installation also carries the x86 DLL for WOW64 clients.
+    for id in [&FOLDERID_ProgramFilesX64, &FOLDERID_ProgramFiles] {
+        if let Some(dir) = known_folder(id) {
+            candidates.push(
+                dir.join("SDRplay")
+                    .join("API")
+                    .join(arch)
+                    .join("sdrplay_api.dll"),
+            );
+        }
+    }
+    if !elevated {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("sdrplay_api.dll"));
+                candidates.push(dir.join("api").join(build_arch).join("sdrplay_api.dll"));
+            }
         }
     }
     candidates
         .iter()
-        .find(|p| p.exists())
+        .find(|p| p.is_file())
         .cloned()
-        .unwrap_or_else(|| candidates[0].clone())
+        .or_else(|| candidates.into_iter().next())
+        .unwrap_or_else(|| PathBuf::from("installed SDRplay API unavailable"))
+}
+
+fn process_elevated() -> bool {
+    unsafe {
+        // This is a query-only token opened for our own process.
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return true;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut bytes = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut bytes,
+        );
+        CloseHandle(token);
+        ok == 0 || elevation.TokenIsElevated != 0
+    }
+}
+
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    unsafe {
+        let mut folder = std::ptr::null_mut();
+        if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut folder) < 0 || folder.is_null() {
+            return None;
+        }
+        let mut len = 0;
+        while *folder.add(len) != 0 {
+            len += 1;
+        }
+        let path = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(folder, len)));
+        CoTaskMemFree(folder.cast());
+        Some(path)
+    }
 }
 
 fn info_from_device(d: &DeviceT) -> DeviceInfo {
@@ -828,6 +929,14 @@ impl SdrplayBackend {
 impl Drop for SdrplayBackend {
     fn drop(&mut self) {
         self.release_all();
+        if self.initialized {
+            // Uninit failed: the API can still invoke callbacks with this context.
+            // Retain both the library and callback allocation until process exit.
+            let _retained_context = Arc::into_raw(Arc::clone(&self.cb));
+            if let Some(api) = self.api.take() {
+                std::mem::forget(api);
+            }
+        }
     }
 }
 
@@ -928,9 +1037,14 @@ impl DeviceBackend for SdrplayBackend {
         if self.stop_stream().is_err() {
             return;
         }
-        if let Some((_, mut dev)) = self.selected.take() {
-            if let Some(a) = self.api.as_ref() {
-                let _ = a.release_device(&mut dev);
+        if let Some((serial, mut dev)) = self.selected.take() {
+            if self
+                .api
+                .as_ref()
+                .is_none_or(|api| api.release_device(&mut dev).is_err())
+            {
+                // Preserve ownership for another release attempt.
+                self.selected = Some((serial, dev));
             }
         }
     }

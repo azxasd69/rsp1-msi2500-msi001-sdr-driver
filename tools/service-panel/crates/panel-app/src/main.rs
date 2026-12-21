@@ -1,7 +1,4 @@
-#![cfg_attr(
-    all(not(debug_assertions), target_os = "windows"),
-    windows_subsystem = "windows"
-)]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
 mod workers;
@@ -10,6 +7,8 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     if std::env::args().any(|a| a == "--selftest") {
+        #[cfg(windows)]
+        attach_parent_console();
         return selftest();
     }
     let saved = panel_backend::settings::load();
@@ -39,6 +38,21 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("Ошибка GUI: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        let output = GetStdHandle(STD_OUTPUT_HANDLE);
+        if output.is_null() || output == INVALID_HANDLE_VALUE {
+            // Attach only to an existing parent console; a GUI launch never creates one.
+            AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
 }

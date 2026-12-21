@@ -120,15 +120,15 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
         ui.add_space(6.0);
         let fw = ((ui.available_width() - 16.0) / 4.0).clamp(120.0, 260.0);
         let wide = (fw * 2.0 + 16.0).min(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             field_w(
                 ui,
                 fw,
-                l.pick("Уровень ≥", "Level ≥"),
+                l.pick("Код уровня ≥", "Level code ≥"),
                 l.pick(
-                    "Показывать сообщения выбранного уровня и важнее",
-                    "Show messages of the selected level and higher",
+                    "Фильтр по числовому коду: 1 — подробный, 2 — предупреждение, 3 — ошибка, 4 — сообщение",
+                    "Filter by numeric code: 1 debug, 2 warning, 3 error, 4 info",
                 ),
                 |ui| {
                     egui::ComboBox::from_id_salt("log_min_level")
@@ -147,22 +147,22 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                             ui.selectable_value(
                                 &mut ctx.state.logs.min_level,
                                 1,
-                                l.pick("подробный", "debug"),
+                                l.pick("1 · подробный", "1 · debug"),
                             );
                             ui.selectable_value(
                                 &mut ctx.state.logs.min_level,
                                 2,
-                                l.pick("предупреждение", "warning"),
+                                l.pick("2 · предупреждение", "2 · warning"),
                             );
                             ui.selectable_value(
                                 &mut ctx.state.logs.min_level,
                                 3,
-                                l.pick("ошибка", "error"),
+                                l.pick("3 · ошибка", "3 · error"),
                             );
                             ui.selectable_value(
                                 &mut ctx.state.logs.min_level,
                                 4,
-                                l.pick("сообщение", "info"),
+                                l.pick("4 · сообщение", "4 · info"),
                             );
                         });
                 },

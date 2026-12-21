@@ -6,6 +6,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1')
+Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1')
 & (Join-Path $PSScriptRoot 'Verify-Package.ps1')
 if ($Action -eq 'Verify') { return }
 
@@ -16,12 +18,17 @@ if ($nativeArch -ne $package.architecture) { throw "Use the $nativeArch package 
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Use native 64-bit PowerShell.' }
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this command in an elevated PowerShell window.' }
+if (Get-Process -Name 'rsp-service-panel' -ErrorAction SilentlyContinue) { throw 'Close RSP Service Panel before installation or restore.' }
 
 $target = Join-Path $env:ProgramFiles 'SDRplay'
 $serviceName = 'SDRplayAPIService'
 $serviceExe = Join-Path $target 'sdrplay_apiService.exe'
 $payload = Join-Path $PSScriptRoot 'payload'
-$backupRoot = Join-Path $env:ProgramData 'RSP1SDRDriver\backups'
+# Use an independent protected location. Previous releases' backup directories
+# may inherit ordinary-user write access from ProgramData; leave those intact.
+$backupBase = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'RSP1SDRDriver-v2'
+$backupRoot = Join-Path $backupBase 'backups'
+$trustedSid = @('S-1-5-18', 'S-1-5-32-544') # SYSTEM and built-in Administrators
 $registryPath = 'SOFTWARE\SDRplay\Service\API'
 $registryPaths = @('SOFTWARE\SDRplay', 'SOFTWARE\SDRplay\Service', $registryPath)
 $registryValues = @{ Install_Dir = (Join-Path $target 'API'); Version = '3.15'; Release_Type = 'Stable'; SubVersion = '1' }
@@ -29,6 +36,54 @@ $views = if ([Environment]::Is64BitOperatingSystem) { @('Registry32', 'Registry6
 $payloadFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | ForEach-Object {
     $_.FullName.Substring($payload.Length + 1).Replace('\', '/')
 })
+
+function Backup-Acl([bool]$directory) {
+    $acl = if ($directory) { New-Object Security.AccessControl.DirectorySecurity } else { New-Object Security.AccessControl.FileSecurity }
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($trustedSid[1]))
+    foreach ($sid in $trustedSid) {
+        $inheritance = if ($directory) { 'ContainerInherit,ObjectInherit' } else { 'None' }
+        $rule = New-Object Security.AccessControl.FileSystemAccessRule(
+            [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl', $inheritance, 'None', 'Allow')
+        $acl.AddAccessRule($rule)
+    }
+    return $acl
+}
+
+function Assert-ProtectedBackupItem([string]$path) {
+    $item = Get-Item -LiteralPath $path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Backup path is a reparse point: $path" }
+    $acl = Get-Acl -LiteralPath $path
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trustedSid) {
+        throw "Backup path has an untrusted owner: $path"
+    }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trustedSid) {
+            throw "Backup path has an untrusted access rule: $path"
+        }
+    }
+}
+
+function New-ProtectedBackupDirectory([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) {
+        # Set the protected DACL at creation, not after inheriting ProgramData rights.
+        [void][IO.Directory]::CreateDirectory($path, (Backup-Acl $true))
+    }
+    Assert-ProtectedBackupItem $path
+}
+
+function New-ProtectedBackupFile([string]$path) {
+    return [IO.FileStream]::new($path, 'CreateNew', [Security.AccessControl.FileSystemRights]::Write,
+        'None', 4096, 'None', (Backup-Acl $false))
+}
+
+function Assert-ProtectedBackupTree([string]$path) {
+    Assert-ProtectedBackupItem $path
+    foreach ($item in Get-ChildItem -LiteralPath $path -Force) {
+        Assert-ProtectedBackupItem $item.FullName
+        if ($item.PSIsContainer) { Assert-ProtectedBackupTree $item.FullName }
+    }
+}
 
 function LocalFile([string]$root, [string]$relative) {
     if ($relative -notin $payloadFiles) { throw "Unknown payload path: $relative" }
@@ -196,8 +251,11 @@ function Restore-Installation($state, [string]$directory, [bool]$automaticRollba
 
 if ($Action -eq 'Restore') {
     if (-not $BackupDirectory) { throw 'Supply -BackupDirectory from the original Install command.' }
-    $directory = (Resolve-Path -LiteralPath $BackupDirectory).Path
-    if (-not $directory.StartsWith(([IO.Path]::GetFullPath($backupRoot) + '\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Not an installation backup directory.' }
+    $directory = [IO.Path]::GetFullPath($BackupDirectory)
+    if (-not [string]::Equals((Split-Path -Parent $directory), $backupRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Not an installation backup directory.' }
+    Assert-ProtectedBackupItem $backupBase
+    Assert-ProtectedBackupItem $backupRoot
+    Assert-ProtectedBackupTree $directory
     $state = Get-Content -Raw -LiteralPath (Join-Path $directory 'state.json') | ConvertFrom-Json
     Restore-Installation $state $directory $false
     return
@@ -213,7 +271,9 @@ $directoryBackup = @(Get-PayloadDirectories | ForEach-Object {
     [pscustomobject]@{Path=$_; Existed=(Test-Path -LiteralPath $_ -PathType Container)}
 })
 $directory = Join-Path $backupRoot ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
-New-Item -ItemType Directory -Path $directory -Force | Out-Null
+New-ProtectedBackupDirectory $backupBase
+New-ProtectedBackupDirectory $backupRoot
+New-ProtectedBackupDirectory $directory
 Stop-DriverService
 
 try {
@@ -224,14 +284,31 @@ try {
         $hash = $null
         if ($existed) {
             $saved = LocalFile (Join-Path $directory 'files') $relative
-            New-Item -ItemType Directory -Path (Split-Path -Parent $saved) -Force | Out-Null
-            Copy-Item -LiteralPath $dest -Destination $saved
+            $parent = Split-Path -Parent $saved
+            $parents = @()
+            while ($parent -ne $directory) {
+                $parents = @($parent) + $parents
+                $parent = Split-Path -Parent $parent
+            }
+            foreach ($parent in $parents) { New-ProtectedBackupDirectory $parent }
+            $inputFile = [IO.File]::OpenRead($dest)
+            try {
+                $outputFile = New-ProtectedBackupFile $saved
+                try { $inputFile.CopyTo($outputFile) }
+                finally { $outputFile.Dispose() }
+            } finally { $inputFile.Dispose() }
             $hash = (Get-FileHash -LiteralPath $saved).Hash
         }
         [pscustomobject]@{Relative=$relative; Existed=[bool]$existed; OldHash=$hash; NewHash=(Get-FileHash -LiteralPath $source).Hash}
     }
     $state = [pscustomobject]@{Version=$package.version; Architecture=$package.architecture; Target=$target; Files=@($files); Registry=$registryBackup; RegistryKeys=$registryKeyBackup; Directories=$directoryBackup; ServiceExisted=[bool]$existing; ServiceWasRunning=[bool]$wasRunning}
-    $state | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $directory 'state.json') -Encoding UTF8
+    $receiptFile = New-ProtectedBackupFile (Join-Path $directory 'state.json')
+    try {
+        $writer = [IO.StreamWriter]::new($receiptFile, [Text.UTF8Encoding]::new($true))
+        try { $writer.WriteLine(($state | ConvertTo-Json -Depth 6)) }
+        finally { $writer.Dispose() }
+    } finally { $receiptFile.Dispose() }
+    Assert-ProtectedBackupTree $directory
 } catch {
     if ($wasRunning) { Start-DriverService }
     throw
@@ -258,6 +335,7 @@ try {
 }
 
 Write-Output "Installed $($package.version) to $target"
+Write-Output "RSP Service Panel: $(Join-Path $target 'Panel\rsp-service-panel.exe')"
 Write-Output "BackupDirectory: $directory"
 Write-Output 'The WinUSB device binding is separate; see INSTALL.md.'
 if ($PassThru) { [pscustomobject]@{BackupDirectory=$directory} }

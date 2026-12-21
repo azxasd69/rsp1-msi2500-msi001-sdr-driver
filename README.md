@@ -13,7 +13,7 @@ Built on [OpenRSP 3.15.2-49](https://openrsp.dev/), this independent fork improv
 
 ## Latest development update
 
-The current source branch includes a service diagnostics/control channel and a standalone Rust management panel, with updated experimental RSP1 profiles. These features are under active development. The downloadable v0.1.1 installers are based on the earlier release tag.
+The current source branch includes a service diagnostics/control channel and a standalone Rust management panel, with updated experimental RSP1 profiles. These features are under active development. The v0.2.0 development release includes native x64 and x86 installers with the panel. Its experimental hardware modes require further validation; v0.1.1 remains the earlier tested installer release.
 
 ## Why use it?
 
@@ -23,7 +23,7 @@ The current source branch includes a service diagnostics/control channel and a s
 - **Configurable spur suppression** — the default-enabled zero-IF notch bank contains 231 frequency entries, with an editable configuration and an off switch.
 - **Service management and diagnostics** — a local control protocol with live telemetry, log and configuration management, exclusive hardware leases and firmware diagnostics.
 - **RSP Service Panel** — a bilingual (English/Russian) Windows desktop application with device, service, monitoring, log, configuration and hardware views. See [the panel guide](tools/service-panel/README.md).
-- **Experimental RSP1 settings** — explicit profile selection enables additional sample rates, bandwidths and packet formats, including an experimental bulk zero-IF ceiling of 15.95 MS/s.
+- **Experimental RSP1 settings** — explicit profile selection enables additional sample rates, bandwidths and packet formats, with a temporary 12.084 MS/s ceiling after the hardware rate-transition review.
 - **Reproducible experiments** — source builds, offline tests, streaming benchmarks and native I/Q spectrum analysis tools are included.
 
 ## Hardware support
@@ -52,7 +52,7 @@ The service owns the receiver and processes I/Q before delivering samples to the
 
 ## Quick start
 
-Download the v0.1.1 Windows x64 or x86 Setup executable from the [latest release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/latest). Close SDR applications, unplug the receiver and run setup as administrator. The wizard installs the service, API libraries and firmware, offers optional WinUSB binding, and registers a Windows Apps entry for rollback. ZIP packages remain available for manual installation. See [installation and rollback](packaging/windows/INSTALL.md).
+Download a Windows x64 or x86 Setup executable from the [releases page](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/latest). Close SDR applications, unplug the receiver and run setup as administrator. The wizard installs the service, API libraries and firmware, offers optional WinUSB binding, and registers a Windows Apps entry for rollback. ZIP packages remain available for manual installation. See [installation and rollback](packaging/windows/INSTALL.md).
 
 Install PowerShell 7, CMake, Ninja, MinGW-w64 with POSIX threads, SDCC and binutils. Use matching x64 and i686 MinGW-w64 toolchains for both architectures.
 
@@ -94,7 +94,8 @@ These are observations from specific configurations and one physical RSP1-compat
 |---|---|
 | Components and data flow | [Architecture](docs/architecture.md) |
 | Diagnostics protocol, experimental settings and access policy | [Diag/Control IPC](docs/diag-control.md) |
-| Windows desktop panel | [RSP Service Panel](tools/service-panel/README.md) |
+| Windows desktop panel | [RSP Service Panel](tools/service-panel/README.md), [design and code review](docs/panel-review.md) |
+| Security and hardware review | [IPC security](docs/ipc-security-review.md), [experimental hardware](docs/experimental-hardware-review.md) |
 | Firmware build, diagnostics and registers | [Firmware](docs/firmware.md) |
 | USB streaming and stability | [Stability](docs/stability.md) |
 | Optimizations and spur suppression | [DSP](docs/dsp.md) |

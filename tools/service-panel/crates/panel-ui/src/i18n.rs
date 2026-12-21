@@ -74,7 +74,7 @@ pub fn diag_mode_label(lang: Language, mode: ServiceMode) -> &'static str {
 pub fn owner_label(lang: Language, kind: u8) -> &'static str {
     use panel_domain::diag::owner_kind;
     match kind {
-        owner_kind::LEGACY => lang.pick("без аренды", "no lease"),
+        owner_kind::LEGACY => lang.pick("занят приложением", "in use by application"),
         owner_kind::DIAG_LEASE => lang.pick("аренда диагностики", "diagnostic lease"),
         _ => lang.pick("свободен", "free"),
     }
@@ -260,7 +260,42 @@ pub fn localize_message(lang: Language, text: &str) -> String {
                 (or SDRPLAY_LOG_FILE in the service environment) and restart the service."
             .to_string();
     }
-    text.to_string()
+    for (prefix, translation) in [
+        ("недостаточно прав: ", "insufficient access: "),
+        ("связь v2 потеряна: ", "v2 connection lost: "),
+        ("ошибка протокола v2: ", "v2 protocol error: "),
+        ("несовместимая версия v2: ", "incompatible v2 version: "),
+        ("ошибка ввода-вывода v2: ", "v2 I/O error: "),
+        ("не удалось загрузить ", "could not load "),
+        ("Устройство не найдено: ", "Device not found: "),
+    ] {
+        if let Some(detail) = text.strip_prefix(prefix) {
+            return format!("{translation}{}", localize_message(lang, detail));
+        }
+    }
+    match text {
+        "проверка Diag/Control v2…" => "Checking Diag/Control v2…".into(),
+        "таймаут Diag/Control v2" => "Diag/Control v2 timed out".into(),
+        "named pipe OpenRSP.Control.v1 не найден (служба без v2?)" => {
+            "Named pipe OpenRSP.Control.v1 not found (service has no v2 channel?)".into()
+        }
+        "доступ к named pipe OpenRSP.Control.v1 запрещён" => {
+            "Access to named pipe OpenRSP.Control.v1 denied".into()
+        }
+        "Диагностический канал не принадлежит установленной службе" => {
+            "Diagnostics pipe is not owned by the installed service".into()
+        }
+        "API не загружен" => "API not loaded".into(),
+        "устройство не выбрано" => "No receiver selected".into(),
+        "Нет выбранного устройства" => "No receiver selected".into(),
+        "Сначала освободите выбранное устройство" => {
+            "Release the selected receiver first".into()
+        }
+        "поток уже запущен (Init выполнен)" => {
+            "Stream is already running (Init completed)".into()
+        }
+        _ => text.to_string(),
+    }
 }
 
 /// Переводит русский суффикс сообщений о конфигурации («линий 5, полоса 100 Гц, notch вкл…»).

@@ -27,6 +27,7 @@
 
 #if defined(_WIN32)
 #include "platform/windows/WindowsService.h"
+#include "platform/windows/WinCommon.h"
 #endif
 
 namespace sdrplay {
@@ -492,6 +493,10 @@ diag_status ServiceCore::diagReloadNotch(diag_reload_notch_response_t &out)
     out = diag_reload_notch_response_t{};
     std::lock_guard<std::mutex> lk(configMtx_);
     dsp::NotchConfig cfg;
+#if defined(_WIN32)
+    if (!platform::win::protectedServiceDataPath(platform::win::toWide(notchConfigPath_), false, true))
+        return DIAG_POLICY_DENIED;
+#endif
     std::string err;
     if (!dsp::loadNotchConfigFile(notchConfigPath_, cfg, err)) {
         std::ifstream chk(notchConfigPath_);
@@ -626,6 +631,12 @@ diag_status ServiceCore::diagApplyConfig(const diag_config_apply_request_t &req,
         return DIAG_OK;
     }
 
+#if defined(_WIN32)
+    if (!platform::win::protectedServiceDataPath(platform::win::toWide(notchConfigPath_), false, true)) {
+        err = "notch config must be in protected OpenRSP data directory";
+        return DIAG_POLICY_DENIED;
+    }
+#endif
     std::string werr;
     if (!dsp::saveNotchConfigFile(notchConfigPath_, cfg, werr)) {
         err = werr;

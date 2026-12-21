@@ -25,13 +25,12 @@ struct AuthInfo {
     std::string user;       // SID клиента в строковом виде (для аудита)
 };
 
-// Максимальный уровень доступа по признакам токена клиента.
-// Локальный аутентифицированный клиент (ACL named pipe) получает L3 без повышения прав;
-// elevated-бит остаётся информационным и не требуется для L3.
+// Read-only diagnostics are available to authenticated clients. Mutation and
+// raw hardware operations require an elevated administrator token.
 inline std::uint8_t policyLevelFor(std::uint32_t authBits)
 {
-    if ((authBits & DIAG_AUTH_AUTHENTICATED) != 0) return 3;
-    return 0;
+    constexpr auto required = DIAG_AUTH_AUTHENTICATED | DIAG_AUTH_ELEVATED;
+    return (authBits & required) == required ? 3 : 0;
 }
 
 class PolicyEngine {
@@ -58,8 +57,7 @@ public:
                                                   DIAG_CAP_MASK(DIAG_CAP_AUDIT_TAIL) |
                                                   DIAG_CAP_MASK(DIAG_CAP_EXTENDED_EXPERIMENTAL) |
                                                   DIAG_CAP_MASK(DIAG_CAP_CONFIG_APPLY) |
-                                                  DIAG_CAP_MASK(DIAG_CAP_LOG_FILE_PATH) |
-                                                  DIAG_CAP_MASK(DIAG_CAP_EXTENDED_FS_OVER12);
+                                                  DIAG_CAP_MASK(DIAG_CAP_LOG_FILE_PATH);
     static constexpr std::uint32_t kUnlockTtlMs = 30000;
     static constexpr std::uint32_t kLeaseDefaultTtlMs = 60000;
     static constexpr std::uint32_t kLeaseMaxTtlMs = 300000;
@@ -100,6 +98,7 @@ public:
     std::uint32_t createLease(std::uint32_t connId, std::uint16_t slot, std::uint32_t generation,
                               std::uint32_t ttlMs, std::uint64_t now);
     bool findLease(std::uint32_t id, std::uint32_t connId, Lease &out) const;
+    bool leaseOwnedBy(std::uint32_t connId, std::uint16_t slot, std::uint32_t generation, std::uint64_t now) const;
     bool leaseActiveForSlot(std::uint16_t slot, std::uint64_t now, std::uint32_t &leaseId) const;
     bool removeLease(std::uint32_t id, std::uint32_t connId, Lease &out);
 

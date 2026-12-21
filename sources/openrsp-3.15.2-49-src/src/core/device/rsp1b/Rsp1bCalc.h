@@ -59,14 +59,15 @@ struct FsState {
 };
 // The functions that return an int return sdrplay_api_Success or sdrplay_api_OutOfRange.
 
-// OutOfRange: fsMHz above every packet format. lowIf = (ifType != 0); bulk = devParams.mode == BULK.
-int fsState(double fsHz, bool lowIf, bool bulk, FsState &out);
+// lowIf = (ifType != 0); bulk = devParams.mode == BULK. An experimental
+// forced format (1..5) must match the IF mode and the packet-rate limit.
+int fsState(double fsHz, bool lowIf, bool bulk, FsState &out, unsigned forcedFormat = 0);
 
 struct AdcPll {
     std::uint32_t reg4 = 0;   // 20-bit FRAC
     std::uint32_t reg3 = 0;   // V<<14 | reCal<<12 | INT<<7 | ((D-2)/2)<<2 | 3
 };
-// OutOfRange: fsHz outside [2e6, 10e6] (or [2e6, 12.1e6] with allowOver10) or INT outside 1..31.
+// OutOfRange: fsHz outside [2e6, 10e6] (or [2e6, kExpMaxFsHz] with allowOver10) or INT outside 1..31.
 int adcPll(double fsHz, double ppm, int D, int V, std::uint8_t reCal, AdcPll &out,
            bool allowOver10 = false);
 

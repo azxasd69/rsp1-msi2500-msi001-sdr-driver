@@ -13,3 +13,6 @@ eframe.workspace = true
 panel-backend = { path = "../panel-backend" }
 panel-domain = { path = "../panel-domain" }
 panel-ui = { path = "../panel-ui" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

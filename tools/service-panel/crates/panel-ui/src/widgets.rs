@@ -127,10 +127,15 @@ pub fn card_header(
     subtitle: Option<&str>,
     right: impl FnOnce(&mut egui::Ui),
 ) {
-    ui.horizontal(|ui| {
+    if ui.available_width() >= 500.0 {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| right(ui));
+        });
+    } else {
         ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| right(ui));
-    });
+        action_row(ui, right);
+    }
     if let Some(s) = subtitle {
         ui.label(RichText::new(s).size(11.5).color(MUTED));
     }
@@ -145,11 +150,18 @@ pub fn page_header(
     subtitle: &str,
     actions: impl FnOnce(&mut egui::Ui),
 ) {
-    ui.horizontal(|ui| {
+    if ui.available_width() >= 760.0 {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(24.0).strong().color(TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| actions(ui));
+        });
+        ui.label(RichText::new(subtitle).size(12.5).color(MUTED));
+    } else {
         ui.label(RichText::new(title).size(24.0).strong().color(TEXT));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| actions(ui));
-    });
-    ui.label(RichText::new(subtitle).size(12.5).color(MUTED));
+        ui.label(RichText::new(subtitle).size(12.5).color(MUTED));
+        ui.add_space(6.0);
+        action_row(ui, actions);
+    }
     ui.add_space(14.0);
 }
 
@@ -244,7 +256,7 @@ pub fn labeled(ui: &mut egui::Ui, label: &str, tip: &str, add: impl FnOnce(&mut 
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             let resp =
-                ui.add(egui::Label::new(RichText::new(label).size(12.0).color(MUTED)).truncate());
+                ui.add(egui::Label::new(RichText::new(label).size(12.0).color(MUTED)).wrap());
             if !tip.is_empty() {
                 resp.on_hover_text(tip);
             }
@@ -257,8 +269,7 @@ pub fn labeled(ui: &mut egui::Ui, label: &str, tip: &str, add: impl FnOnce(&mut 
 /// Поле формы: подпись сверху, контрол снизу, пояснение — в самой плитке.
 pub fn field(ui: &mut egui::Ui, label: &str, tip: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.vertical(|ui| {
-        let resp =
-            ui.add(egui::Label::new(RichText::new(label).size(12.0).color(MUTED)).truncate());
+        let resp = ui.add(egui::Label::new(RichText::new(label).size(12.0).color(MUTED)).wrap());
         if !tip.is_empty() {
             resp.on_hover_text(tip);
         }
@@ -278,8 +289,7 @@ pub fn field_w(
 ) {
     ui.vertical(|ui| {
         ui.set_width(width);
-        let resp =
-            ui.add(egui::Label::new(RichText::new(label).size(12.0).color(MUTED)).truncate());
+        let resp = ui.add(egui::Label::new(RichText::new(label).size(12.0).color(MUTED)).wrap());
         if !tip.is_empty() {
             resp.on_hover_text(tip);
         }
@@ -418,6 +428,10 @@ pub fn kv(ui: &mut egui::Ui, label: &str, value: &str) {
 
 /// Строка «метка — значение» с видимым пояснением под строкой.
 pub fn kv_t(ui: &mut egui::Ui, label: &str, value: &str, tip: &str) {
+    if ui.available_width() < 420.0 {
+        kv_block_t(ui, label, value, tip);
+        return;
+    }
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             let resp = ui.label(RichText::new(label).size(11.5).color(MUTED));
@@ -425,9 +439,7 @@ pub fn kv_t(ui: &mut egui::Ui, label: &str, value: &str, tip: &str) {
                 resp.on_hover_text(tip);
             }
             ui.add(
-                egui::Label::new(RichText::new(value).monospace().size(11.5).color(TEXT))
-                    .truncate()
-                    .extend(),
+                egui::Label::new(RichText::new(value).monospace().size(11.5).color(TEXT)).wrap(),
             );
         });
         hint_text(ui, tip);
@@ -444,11 +456,7 @@ pub fn kv_block_t(ui: &mut egui::Ui, label: &str, value: &str, tip: &str) {
     if !tip.is_empty() {
         resp.on_hover_text(tip);
     }
-    ui.add(
-        egui::Label::new(RichText::new(value).monospace().size(11.5).color(TEXT))
-            .truncate()
-            .extend(),
-    );
+    ui.add(egui::Label::new(RichText::new(value).monospace().size(11.5).color(TEXT)).wrap());
     hint_text(ui, tip);
 }
 
@@ -718,8 +726,12 @@ pub fn nav_item_styled(
     selected: bool,
     style: NavStyle,
 ) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), egui::Sense::click());
+    let compact = subtitle.is_empty();
+    let height = if compact { 28.0 } else { 54.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let focused = response.has_focus();
     let clicked = response.clicked();
@@ -761,19 +773,29 @@ pub fn nav_item_styled(
         };
         let row_painter = ui.painter().with_clip_rect(rect);
         row_painter.text(
-            rect.left_top() + egui::vec2(14.0, 9.0),
-            Align2::LEFT_TOP,
+            if compact {
+                rect.left_center() + egui::vec2(14.0, 0.0)
+            } else {
+                rect.left_top() + egui::vec2(14.0, 9.0)
+            },
+            if compact {
+                Align2::LEFT_CENTER
+            } else {
+                Align2::LEFT_TOP
+            },
             title,
             FontId::proportional(14.5),
             title_color,
         );
-        row_painter.text(
-            rect.left_top() + egui::vec2(14.0, 30.0),
-            Align2::LEFT_TOP,
-            subtitle,
-            FontId::proportional(11.0),
-            if selected { LOG_TEXT } else { MUTED },
-        );
+        if !compact {
+            row_painter.text(
+                rect.left_top() + egui::vec2(14.0, 30.0),
+                Align2::LEFT_TOP,
+                subtitle,
+                FontId::proportional(11.0),
+                if selected { LOG_TEXT } else { MUTED },
+            );
+        }
     }
     clicked
         || (focused

@@ -1,6 +1,6 @@
-# Windows installation — v0.1.1
+# Windows installation — v0.2.0
 
-This independent distribution provides the SDRplay-compatible API 3.15, Windows service, and OpenRSP-derived MSi2500 8051 firmware with RSP1 enhancements. Setup uses the same verified PowerShell runtime installation and rollback as the ZIP package. See the [VM validation report](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.1.1/docs/windows-installer.md) for the tested configurations and limits.
+This independent distribution provides the SDRplay-compatible API 3.15, Windows service, OpenRSP-derived MSi2500 8051 firmware with RSP1 enhancements and the RSP Service Panel. Setup uses the same PowerShell runtime installation and rollback as the ZIP package. See the [VM validation report](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.1.1/docs/windows-installer.md) for previous-release configurations and limits.
 
 ## 1. Choose the correct archive
 
@@ -9,25 +9,25 @@ This independent distribution provides the SDRplay-compatible API 3.15, Windows 
 | `*-windows-x64-setup.exe` or `*-windows-x64.zip` | 64-bit Windows 10/11 (Intel/AMD) | x64 and x86 |
 | `*-windows-x86-setup.exe` or `*-windows-x86.zip` | 32-bit Windows 10 | x86 |
 
-The x64 package uses an x64 service and includes both client DLLs. The x86 package uses an x86 service. Windows 11 itself is 64-bit. Support for Windows on ARM is outside this release's test scope. Hardware validation in this project has focused on RSP1-compatible receivers based on MSi2500/MSi001 (`USB\\VID_1DF7&PID_2500`).
+The x64 package uses an x64 service and panel and includes both client DLLs. The x86 package uses an x86 service and panel. Windows 11 itself is 64-bit. Support for Windows on ARM is outside this release's test scope. Hardware validation in this project has focused on RSP1-compatible receivers based on MSi2500/MSi001 (`USB\\VID_1DF7&PID_2500`).
 
 ## 2. Install using the setup wizard
 
 1. Download the matching setup EXE and `SHA256SUMS.txt` from the [latest release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/latest). Compare the executable's SHA-256 using `Get-FileHash` before running it.
-2. Close SDR applications, disconnect the receiver and run the executable as administrator.
+2. Close SDR applications and RSP Service Panel, disconnect the receiver and run the executable as administrator.
 3. Keep the optional WinUSB task unchecked if the receiver already has a working SDRplay or OpenRSP binding. Select it on a machine that needs WinUSB, after reviewing the local catalog certificate change in section 5.
-4. Finish setup and reconnect the receiver. Confirm the service and test the device as described in section 6.
+4. Finish setup and reconnect the receiver. The Start menu entry **RSP1 SDR Driver → RSP Service Panel** opens the included management application. Confirm the service and test the device as described in section 6.
 
-The setup entry appears in Windows Settings → Apps. To restore the saved runtime, disconnect the receiver, close SDR applications and uninstall **RSP1 SDR Driver**. Setup removes an optional WinUSB package and its certificates only if it created them and they still match the recorded identity. The setup files and log are under `%ProgramFiles%\RSP1 SDR Driver Setup` during installation. A successful rollback retains the runtime backup in `%ProgramData%\RSP1SDRDriver\backups`. If you installed an earlier setup EXE, restore it using its Windows Apps entry before running a new setup.
+The setup entry appears in Windows Settings → Apps. To restore the saved runtime, disconnect the receiver, close SDR applications and RSP Service Panel, and uninstall **RSP1 SDR Driver**. Setup removes an optional WinUSB package and its certificates only if it created them and they still match the recorded identity. The setup files and log are under `%ProgramFiles%\RSP1 SDR Driver Setup` during installation. A successful rollback retains the runtime backup in `%ProgramData%\RSP1SDRDriver-v2\backups`. If you installed an earlier setup EXE, restore it using its Windows Apps entry before running a new setup.
 
 For unattended runtime-only installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Explicitly append `/TASKS=winusb` for a clean machine that needs the optional binding. Setup and the runtime binaries are unsigned; the release checksum and source are available for inspection.
 
 ## 3. Manual ZIP installation — verify and extract
 
-Download the archive and `SHA256SUMS.txt` from the [v0.1.1 release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.1.1). In Windows PowerShell, compare the result with the corresponding line in the release's checksum file:
+Download the archive and `SHA256SUMS.txt` from the [v0.2.0 release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.0). In Windows PowerShell, compare the result with the corresponding line in the release's checksum file:
 
 ```powershell
-Get-FileHash .\rsp1-msi2500-msi001-sdr-driver-v0.1.1-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\rsp1-msi2500-msi001-sdr-driver-v0.2.0-windows-x64.zip -Algorithm SHA256
 ```
 
 After verifying the checksum, use `Unblock-File` on that ZIP if Windows marked it as a downloaded file. Extract it to a writable local folder. Open native Windows PowerShell in that folder and set a process-only script policy before verification:
@@ -41,13 +41,13 @@ The package contains unsigned user-mode executables, source-matched firmware, an
 
 ## 4. Install or update the runtime manually
 
-Close SDR applications and disconnect the receiver. Open a native Windows PowerShell window using **Run as administrator**. On a 64-bit system use 64-bit PowerShell. Change to the extracted folder.
+Close SDR applications and RSP Service Panel, and disconnect the receiver. Open a native Windows PowerShell window using **Run as administrator**. On a 64-bit system use 64-bit PowerShell. Change to the extracted folder.
 
 ```powershell
 .\Install.ps1 -Action Install
 ```
 
-This places the runtime files into `%ProgramFiles%\SDRplay`, creates or preserves the `SDRplayAPIService` service at its usual path, and registers the API compatibility values for the client architectures. It backs up overwritten payload files and the affected registry values under `%ProgramData%\RSP1SDRDriver\backups\` and prints the specific backup directory. Save that path for rollback. Existing installations at custom service or API paths are rejected so their configuration can be managed separately. The service must not be disabled during an update.
+This places the runtime files into `%ProgramFiles%\SDRplay`, creates or preserves the `SDRplayAPIService` service at its usual path, and registers the API compatibility values for the client architectures. It backs up overwritten payload files (including the panel) and the affected registry values under `%ProgramData%\RSP1SDRDriver-v2\backups\` and prints the specific backup directory. Save that path for rollback. The new backup directory uses protected SYSTEM/Administrators permissions and rejects reparse points, untrusted owners and additional access rules. Earlier-release backup directories are preserved at their original locations. Existing installations at custom service or API paths are rejected so their configuration can be managed separately. The service must not be disabled during an update. Open `%ProgramFiles%\SDRplay\Panel\rsp-service-panel.exe` to launch the panel after the manual installation.
 
 Set the process-only `RemoteSigned` policy in the elevated console as in section 3. If an organizational policy prevents execution, consult your Windows administrator. The default action without parameters is `Verify`; it does not install anything. Runtime installation leaves the USB binding, code-signing trust settings and driver-signature enforcement unchanged.
 
@@ -76,7 +76,7 @@ Get-Service SDRplayAPIService
 Get-PnpDevice -PresentOnly | Where-Object InstanceId -Like 'USB\VID_1DF7&*'
 ```
 
-The service should report `Running`. Device Manager should show the receiver with a working WinUSB binding. Launch an SDRplay API 3.15-compatible application, choose the RSP1 device and start a low-rate acquisition. The client DLL architecture must match the application. For an optional read-only API enumeration check, install the matching Python architecture and run (for x64 swap `API\x64` to `API\x86` when using a 32-bit interpreter):
+The service should report `Running`. Device Manager should show the receiver with a working WinUSB binding. Open RSP Service Panel to inspect the service and connected devices. Launch an SDRplay API 3.15-compatible application, choose the RSP1 device and start a low-rate acquisition. The client DLL architecture must match the application. The hardened service may decline logging or configuration writes if an earlier `%ProgramData%\OpenRSP` directory has unsafe permissions or ownership. Preserve existing configuration and have a Windows administrator repair ownership and permissions before enabling writes. For an optional read-only API enumeration check, install the matching Python architecture and run (for x64 swap `API\x64` to `API\x86` when using a 32-bit interpreter):
 
 ```powershell
 python .\tools\enum_rsp.py --dll "$env:ProgramFiles\SDRplay\API\x64\sdrplay_api.dll"
@@ -86,10 +86,10 @@ The default image set is the DIAG=1 build of firmware for common, RSP1 and RSPdu
 
 ## 7. Restore the previous manual ZIP installation
 
-Close SDR applications and disconnect the receiver. Use the same extracted package and the exact `BackupDirectory` printed at installation:
+Close SDR applications and RSP Service Panel, and disconnect the receiver. Use the same extracted package and the exact `BackupDirectory` printed at installation:
 
 ```powershell
-.\Install.ps1 -Action Restore -BackupDirectory 'C:\ProgramData\RSP1SDRDriver\backups\<your-backup-directory>'
+.\Install.ps1 -Action Restore -BackupDirectory 'C:\ProgramData\RSP1SDRDriver-v2\backups\<your-backup-directory>'
 ```
 
 Restore checks backup hashes and refuses to replace payload files modified since installation. It restores overwritten files and saved API registry values, removes newly created files and empty directories and registry keys, and preserves the original service running/stopped state. If the release created the service, Restore removes that registration. Keep the backup until you have verified the previous stack. Do not copy a backup from a different PC or release.
@@ -98,4 +98,7 @@ If you explicitly installed the optional OpenRSP WinUSB binding manually in sect
 
 ## Source and notices
 
-See `LICENSE`, `LICENSES/LGPL-2.1.txt`, `NOTICE.md` and `SOURCE.md` in the archive. The same release provides the complete corresponding modified source, the exact libusb release source archive and rebuild instructions. Windows' inbox kernel driver is supplied by the operating system.
+See `LICENSE`, `LICENSES/LGPL-2.1.txt`, `NOTICE.md` and `SOURCE.md` in the archive. The panel's dependency notices are installed under `Panel\LICENSES`. The same release provides the complete corresponding modified source, the exact libusb release source archive, Cargo crate source archives for both panel targets and rebuild instructions. Windows' inbox kernel driver is supplied by the operating system.
+# Data directory on upgrade
+
+v0.2.0 uses protected service data under `C:\ProgramData\OpenRSP`. The updated service refuses existing user-writable directories, files with untrusted owners and unsafe path types. Preserve previous custom notch configuration and logs before upgrading. An administrator may move the existing OpenRSP directory aside, allow the service to create a protected replacement, and restore the notch configuration after verifying trusted ownership and ACLs. See [the security review](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.0/docs/ipc-security-review.md).

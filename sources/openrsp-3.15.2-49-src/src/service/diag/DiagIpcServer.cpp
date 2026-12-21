@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -50,7 +51,10 @@ namespace {
 
 constexpr DWORD kPipeBuffer = DIAG_IPC_HEADER_SIZE + DIAG_IPC_SERVER_MAX_PAYLOAD;
 constexpr int kMaxInstances = 16;
-constexpr std::size_t kMaxQueuedFrames = 512;
+constexpr std::size_t kMaxQueuedFrames = 128;
+constexpr std::size_t kMaxQueuedBytes = 512 * 1024;
+constexpr DWORD kHandshakeTimeoutMs = 5000;
+constexpr DWORD kIdleTimeoutMs = 60000;
 constexpr DWORD kWriteTimeoutMs = 2000;
 
 struct ServerImpl;
@@ -120,37 +124,45 @@ bool waitOverlappedIo(HANDLE pipe, bool isRead, const void *cbuf, DWORD len, HAN
     return success;
 }
 
+bool tokenMember(HANDLE token, WELL_KNOWN_SID_TYPE type)
+{
+    alignas(DWORD) BYTE sid[SECURITY_MAX_SID_SIZE] = {};
+    DWORD size = sizeof sid;
+    BOOL member = FALSE;
+    return CreateWellKnownSid(type, nullptr, sid, &size) &&
+           CheckTokenMembership(token, sid, &member) && member;
+}
+
+// Query the token associated with the actual pipe message, not a process
+// selected via a reusable client PID. No privileged action occurs while impersonating.
 AuthInfo authenticateClient(HANDLE pipe)
 {
     AuthInfo a;
-    // Канал доступен только Authenticated Users (SDDL) — базовая аутентификация есть.
-    a.bits = DIAG_AUTH_AUTHENTICATED;
     ULONG pid = 0;
-    if (!GetNamedPipeClientProcessId(pipe, &pid)) return a;
-    a.pid = static_cast<std::uint32_t>(pid);
-    HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!ph) return a;
-    HANDLE tok = nullptr;
-    if (OpenProcessToken(ph, TOKEN_QUERY, &tok)) {
-        struct TokenElevationLocal {
-            DWORD TokenIsElevated;
-        } te{};
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || pid == 0) return a;
+    if (!ImpersonateNamedPipeClient(pipe)) return a;
+    HANDLE token = nullptr;
+    const BOOL opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token);
+    // Continuing without reverting could execute the service under a client token.
+    if (!RevertToSelf()) std::terminate();
+    if (!opened) return a;
+    if (tokenMember(token, WinAuthenticatedUserSid)) {
         DWORD len = 0;
-        // TokenElevation = 20, TokenSessionId = 12, TokenUser = 1 (TOKEN_INFORMATION_CLASS).
-        if (GetTokenInformation(tok, static_cast<TOKEN_INFORMATION_CLASS>(20), &te, sizeof te, &len) &&
-            te.TokenIsElevated != 0)
+        TOKEN_ELEVATION elevation{};
+        a.bits = DIAG_AUTH_AUTHENTICATED;
+        if (GetTokenInformation(token, TokenElevation, &elevation, sizeof elevation, &len) &&
+            elevation.TokenIsElevated && tokenMember(token, WinBuiltinAdministratorsSid))
             a.bits |= DIAG_AUTH_ELEVATED;
-        DWORD sess = 0;
-        len = 0;
-        if (GetTokenInformation(tok, static_cast<TOKEN_INFORMATION_CLASS>(12), &sess, sizeof sess, &len)) {
+        DWORD session = 0;
+        if (GetTokenInformation(token, TokenSessionId, &session, sizeof session, &len)) {
             const DWORD active = WTSGetActiveConsoleSessionId();
-            if (active != 0xFFFFFFFFu && sess == active) a.bits |= DIAG_AUTH_INTERACTIVE;
+            if (active != 0xFFFFFFFFu && session == active) a.bits |= DIAG_AUTH_INTERACTIVE;
         }
         DWORD userLen = 0;
-        (void)GetTokenInformation(tok, static_cast<TOKEN_INFORMATION_CLASS>(1), nullptr, 0, &userLen);
+        (void)GetTokenInformation(token, TokenUser, nullptr, 0, &userLen);
         if (userLen > 0) {
             std::vector<std::uint64_t> buf((userLen + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t));
-            if (GetTokenInformation(tok, static_cast<TOKEN_INFORMATION_CLASS>(1), buf.data(), userLen, &userLen)) {
+            if (GetTokenInformation(token, TokenUser, buf.data(), userLen, &userLen)) {
                 const TOKEN_USER *tu = reinterpret_cast<const TOKEN_USER *>(buf.data());
                 LPWSTR sidStr = nullptr;
                 if (ConvertSidToStringSidW(tu->User.Sid, &sidStr)) {
@@ -159,9 +171,10 @@ AuthInfo authenticateClient(HANDLE pipe)
                 }
             }
         }
-        CloseHandle(tok);
+        if (a.user.empty()) a.bits = 0;
+        else a.pid = static_cast<std::uint32_t>(pid);
     }
-    CloseHandle(ph);
+    CloseHandle(token);
     return a;
 }
 
@@ -175,12 +188,14 @@ struct ServerImpl final : std::enable_shared_from_this<ServerImpl> {
     void requestStop();
     void removeConn(std::uint32_t id);
     void acceptLoop();
+    HANDLE createPipe(bool first);
 
     DiagService &service;
     std::wstring pipeName;
     std::atomic<bool> stop{false};
     HANDLE stopEvent = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr;
+    HANDLE firstPipe = INVALID_HANDLE_VALUE;
     std::thread acceptThread;
     std::atomic<std::uint32_t> nextConnId{1};
     std::mutex mtx;
@@ -194,25 +209,34 @@ struct Conn final : DiagEventSink, std::enable_shared_from_this<Conn> {
     HANDLE pipe = INVALID_HANDLE_VALUE;
     AuthInfo auth;
     std::atomic<bool> closed{false};
-    std::atomic<bool> writerFinished{false};
     std::atomic<std::uint32_t> droppedFrames{0};
     std::mutex hMtx;
     std::mutex qMtx;
     std::condition_variable qCv;
     std::deque<std::vector<std::uint8_t>> queue;
+    std::size_t queuedBytes = 0;
 
-    Conn(std::shared_ptr<ServerImpl> o, std::uint32_t i, HANDLE h, const AuthInfo &a)
-        : owner(std::move(o)), id(i), pipe(h), auth(a)
+    Conn(std::shared_ptr<ServerImpl> o, std::uint32_t i, HANDLE h)
+        : owner(std::move(o)), id(i), pipe(h)
     {
     }
 
-    void enqueueFrame(std::vector<std::uint8_t> &&f)
+    void enqueueFrame(std::vector<std::uint8_t> &&f, bool event)
     {
         std::lock_guard<std::mutex> lk(qMtx);
-        if (queue.size() >= kMaxQueuedFrames) {
-            queue.pop_front();
-            droppedFrames.fetch_add(1, std::memory_order_relaxed);
+        if (closed.load()) return;
+        if (queue.size() >= kMaxQueuedFrames || f.size() > kMaxQueuedBytes - queuedBytes) {
+            if (event) {
+                droppedFrames.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            // Never silently drop a command response. Disconnect a slow client.
+            closed.store(true);
+            cancel();
+            qCv.notify_all();
+            return;
         }
+        queuedBytes += f.size();
         queue.push_back(std::move(f));
         qCv.notify_one();
     }
@@ -234,7 +258,7 @@ struct Conn final : DiagEventSink, std::enable_shared_from_this<Conn> {
         h.reserved = 0;
         std::memcpy(frame.data(), &h, sizeof h);
         if (payloadLen && payload) std::memcpy(frame.data() + DIAG_IPC_HEADER_SIZE, payload, payloadLen);
-        enqueueFrame(std::move(frame));
+        enqueueFrame(std::move(frame), msgType == DIAG_MSG_EVENT);
     }
 
     void sendError(std::uint16_t opcode, std::uint64_t requestId, diag_status st)
@@ -274,11 +298,11 @@ struct Conn final : DiagEventSink, std::enable_shared_from_this<Conn> {
         }
     }
 
-    bool readMessage(std::vector<std::uint8_t> &msg)
+    bool readMessage(std::vector<std::uint8_t> &msg, DWORD timeoutMs)
     {
         msg.resize(kPipeBuffer);
         DWORD got = 0;
-        const bool ok = waitOverlappedIo(pipe, true, msg.data(), kPipeBuffer, owner->stopEvent, 0, got);
+        const bool ok = waitOverlappedIo(pipe, true, msg.data(), kPipeBuffer, owner->stopEvent, timeoutMs, got);
         if (!ok) return false;
         msg.resize(got);
         return true;
@@ -300,12 +324,11 @@ struct Conn final : DiagEventSink, std::enable_shared_from_this<Conn> {
             {
                 std::unique_lock<std::mutex> lk(qMtx);
                 qCv.wait(lk, [this] { return closed.load() || !queue.empty(); });
-                if (queue.empty()) {
-                    if (closed.load()) break;
-                    continue;
-                }
+                if (closed.load()) break;
+                if (queue.empty()) continue;
                 frame = std::move(queue.front());
                 queue.pop_front();
+                queuedBytes -= frame.size();
             }
             if (!writeMessage(frame)) {
                 closed.store(true);
@@ -313,20 +336,29 @@ struct Conn final : DiagEventSink, std::enable_shared_from_this<Conn> {
                 break;
             }
         }
-        writerFinished.store(true);
-        qCv.notify_all();
     }
 
     void run()
     {
-        owner->service.connectionOpen(id, auth);
-        owner->service.setEventSink(id, this);
-        std::thread([self = shared_from_this()] { self->writerLoop(); }).detach();
-
         std::vector<std::uint8_t> msg;
         std::vector<std::uint8_t> response;
-        while (!closed.load() && !owner->stop.load()) {
-            if (!readMessage(msg)) break;
+        if (!readMessage(msg, kHandshakeTimeoutMs)) {
+            closePipe();
+            owner->removeConn(id);
+            return;
+        }
+        auth = authenticateClient(pipe);
+        if ((auth.bits & DIAG_AUTH_AUTHENTICATED) == 0) {
+            closePipe();
+            owner->removeConn(id);
+            return;
+        }
+        owner->service.connectionOpen(id, auth);
+        owner->service.setEventSink(id, this);
+        std::thread writer([self = shared_from_this()] { self->writerLoop(); });
+
+        do {
+            if (closed.load() || owner->stop.load()) break;
             if (msg.size() < DIAG_IPC_HEADER_SIZE) break;
             diag_frame_header_t h{};
             std::memcpy(&h, msg.data(), sizeof h);
@@ -352,15 +384,18 @@ struct Conn final : DiagEventSink, std::enable_shared_from_this<Conn> {
             else
                 sendFrameHeader(DIAG_MSG_RESPONSE, h.opcode, static_cast<std::uint16_t>(st), h.request_id,
                                 response.empty() ? nullptr : response.data(), response.size());
-        }
+            if (!readMessage(msg, kIdleTimeoutMs)) break;
+            const AuthInfo current = authenticateClient(pipe);
+            // Reject a change of identity or elevation on the same connection.
+            constexpr auto identityBits = DIAG_AUTH_AUTHENTICATED | DIAG_AUTH_ELEVATED;
+            if (current.user != auth.user || current.pid != auth.pid ||
+                (current.bits & identityBits) != (auth.bits & identityBits)) break;
+        } while (!closed.load() && !owner->stop.load());
 
         closed.store(true);
         cancel();
-        {
-            std::unique_lock<std::mutex> lk(qMtx);
-            qCv.notify_all();
-            qCv.wait_for(lk, std::chrono::seconds(10), [this] { return writerFinished.load(); });
-        }
+        qCv.notify_all();
+        writer.join();
         owner->service.setEventSink(id, nullptr);
         owner->service.connectionClosed(id);
         closePipe();
@@ -386,8 +421,12 @@ bool ServerImpl::start()
     stop.store(false);
     stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!stopEvent) return false;
-    const wchar_t *sddl = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr)) sd = nullptr;
+    // Generic write includes FILE_CREATE_PIPE_INSTANCE. Grant only the
+    // individual client rights, retaining full control for service/administrators.
+    const wchar_t *sddl = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x00100183;;;AU)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr)) return false;
+    firstPipe = createPipe(true);
+    if (firstPipe == INVALID_HANDLE_VALUE) return false;
     auto self = shared_from_this();
     acceptThread = std::thread([self] { self->acceptLoop(); });
     return true;
@@ -403,7 +442,8 @@ void ServerImpl::requestStop()
         for (const auto &c : active) c->cancel();
     }
     std::unique_lock<std::mutex> lk(mtx);
-    cv.wait_for(lk, std::chrono::seconds(10), [this] { return active.empty(); });
+    // Do not return while detached connections can still reference DiagService.
+    cv.wait(lk, [this] { return active.empty(); });
 }
 
 void ServerImpl::removeConn(std::uint32_t id)
@@ -418,17 +458,25 @@ void ServerImpl::removeConn(std::uint32_t id)
     cv.notify_all();
 }
 
+HANDLE ServerImpl::createPipe(bool first)
+{
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof sa;
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    return CreateNamedPipeW(
+        pipeName.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+            (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, kMaxInstances,
+        kPipeBuffer, kPipeBuffer, 0, &sa);
+}
+
 void ServerImpl::acceptLoop()
 {
+    HANDLE h = firstPipe;
+    firstPipe = INVALID_HANDLE_VALUE;
     while (!stop.load()) {
-        SECURITY_ATTRIBUTES sa{};
-        sa.nLength = sizeof sa;
-        sa.lpSecurityDescriptor = sd;
-        sa.bInheritHandle = FALSE;
-        HANDLE h = CreateNamedPipeW(
-            pipeName.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, kMaxInstances,
-            kPipeBuffer, kPipeBuffer, 0, sd ? &sa : nullptr);
+        if (h == INVALID_HANDLE_VALUE) h = createPipe(false);
         if (h == INVALID_HANDLE_VALUE) {
             if (stop.load()) break;
             platform::sleepMs(50);
@@ -464,19 +512,21 @@ void ServerImpl::acceptLoop()
         }
         if (!connected || stop.load()) {
             CloseHandle(h);
+            h = INVALID_HANDLE_VALUE;
             if (stop.load()) break;
             continue;
         }
-        const AuthInfo auth = authenticateClient(h);
         std::uint32_t id = nextConnId.fetch_add(1);
         if (id == 0) id = nextConnId.fetch_add(1);
-        auto c = std::make_shared<Conn>(shared_from_this(), id, h, auth);
+        auto c = std::make_shared<Conn>(shared_from_this(), id, h);
+        h = INVALID_HANDLE_VALUE;
         {
             std::lock_guard<std::mutex> lk(mtx);
             active.push_back(c);
         }
         std::thread([c] { c->run(); }).detach();
     }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
 }
 
 } // namespace

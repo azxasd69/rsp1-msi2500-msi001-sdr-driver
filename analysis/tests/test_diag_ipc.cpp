@@ -279,11 +279,15 @@ void check(bool ok, const char *what)
 struct Client {
     HANDLE h = INVALID_HANDLE_VALUE;
     std::uint64_t nextReq = 1;
+    DiagService *direct = nullptr;
+    std::uint32_t directId = 0;
 
     bool open(const wchar_t *pipeName = L"\\\\.\\pipe\\OpenRSP.Control.UnitTest")
     {
         for (int i = 0; i < 200; ++i) {
-            h = CreateFileW(pipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            h = CreateFileW(pipeName, FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES |
+                                      FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, 0, nullptr, OPEN_EXISTING,
+                            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
             if (h != INVALID_HANDLE_VALUE) break;
             Sleep(10);
         }
@@ -335,6 +339,19 @@ struct Client {
                 std::vector<std::uint8_t> &resp)
     {
         const std::uint64_t id = nextReq++;
+        if (direct) {
+            hdr = {};
+            hdr.magic = DIAG_IPC_MAGIC;
+            hdr.proto_major = DIAG_IPC_VERSION_MAJOR;
+            hdr.msg_type = DIAG_MSG_REQUEST;
+            hdr.opcode = opcode;
+            hdr.request_id = id;
+            hdr.payload_len = static_cast<std::uint32_t>(len);
+            const auto result = direct->handleRequest(directId, hdr, static_cast<const std::uint8_t *>(payload), len, resp);
+            hdr.msg_type = DIAG_MSG_RESPONSE;
+            hdr.status = static_cast<std::uint16_t>(result);
+            return result;
+        }
         if (!sendFrame(DIAG_MSG_REQUEST, opcode, id, payload, len)) return -1;
         for (;;) {
             if (!recvFrame(hdr, resp)) return -1;
@@ -393,7 +410,8 @@ int main()
         if (w) {
             policyLevel = w->policy_level;
             check(w->proto_major == 1 && w->max_payload == DIAG_IPC_SERVER_MAX_PAYLOAD, "welcome proto/payload");
-            check(w->service_caps != 0 && w->policy_level >= 1, "welcome caps/policy");
+            check(w->service_caps != 0 && w->policy_level == policyLevelFor(w->auth) &&
+                      (w->auth & DIAG_AUTH_AUTHENTICATED) != 0, "welcome caps/policy");
             check((w->service_caps & DIAG_CAP_MASK(DIAG_CAP_CONFIG_APPLY)) != 0, "welcome config_apply cap");
             check(w->client_pid == static_cast<std::uint32_t>(GetCurrentProcessId()), "welcome client pid");
             std::printf("     policy_level=%u auth=0x%08x caps=0x%016llx\n", w->policy_level, w->auth,
@@ -431,6 +449,34 @@ int main()
         check(st == DIAG_UNSUPPORTED_OPCODE, "unknown opcode");
 
         // 8. NeedHello/TLS? Protocol error for unknown msg_type on new connection tested later.
+
+        // A standard-user pipe must not acquire mutation privileges. Exercise
+        // the administrator dispatcher separately with a synthetic token and mock host.
+        check(policyLevelFor(0) == 0 && policyLevelFor(DIAG_AUTH_ELEVATED) == 0 &&
+                  policyLevelFor(DIAG_AUTH_AUTHENTICATED) == 0 &&
+                  policyLevelFor(DIAG_AUTH_AUTHENTICATED | DIAG_AUTH_ELEVATED) == 3,
+              "policy matrix");
+        if (policyLevel == 0) {
+            diag_set_log_level_request_t deny{};
+            deny.level = 2;
+            deny.slot_id = DIAG_IPC_SLOT_NONE;
+            check(c.request(DIAG_OP_SET_LOG_LEVEL, &deny, sizeof deny, h, resp) == DIAG_POLICY_DENIED,
+                  "non-elevated pipe cannot mutate");
+            diag_set_log_path_request_t deniedPath{};
+            deniedPath.flags = DIAG_LOG_PATH_DEFAULT;
+            check(c.request(DIAG_OP_SET_LOG_FILE_PATH, &deniedPath, sizeof deniedPath, h, resp) == DIAG_POLICY_DENIED &&
+                      host.logPathSets.load() == 0, "non-elevated pipe cannot configure service log path");
+            diag_lease_request_t deniedLease{};
+            deniedLease.slot_id = 0;
+            deniedLease.generation = 5;
+            check(c.request(DIAG_OP_ACQUIRE_EXCLUSIVE_LEASE, &deniedLease, sizeof deniedLease, h, resp) == DIAG_POLICY_DENIED,
+                  "non-elevated pipe cannot acquire lease");
+            c.direct = &svc;
+            c.directId = 100000u;
+            svc.connectionOpen(c.directId, AuthInfo{4243, DIAG_AUTH_AUTHENTICATED | DIAG_AUTH_ELEVATED, "mock-admin"});
+            check(c.request(DIAG_OP_HELLO, &hello, sizeof hello, h, resp) == DIAG_OK, "mock elevated hello");
+            policyLevel = 3;
+        }
 
         // 9. L1: SetLogLevel.
         diag_set_log_level_request_t lr{};
@@ -585,13 +631,25 @@ int main()
                   "set log file path (default)");
 
             diag_set_log_path_request_t sp2{};
-            std::snprintf(sp2.path, sizeof sp2.path, "%s", "C:\\temp\\svc.log");
+            std::snprintf(sp2.path, sizeof sp2.path, "%s", "C:\\ProgramData\\OpenRSP\\logs\\test.log");
             sp2.path_len = static_cast<std::uint32_t>(std::strlen(sp2.path));
             st = c.request(DIAG_OP_SET_LOG_FILE_PATH, &sp2, sizeof sp2, h, resp);
             const diag_set_log_path_response_t *spOut2 = as<diag_set_log_path_response_t>(resp);
             check(st == DIAG_OK && spOut2 && spOut2->applied == 1 && spOut2->path_len == sp2.path_len &&
                       std::strncmp(spOut2->path, sp2.path, sp2.path_len) == 0 && host.logPathSets.load() == 2,
                   "set log file path (custom)");
+
+            const char *invalidPaths[] = {R"(\server\share\svc.log)", R"(\?\C:\svc.log)",
+                                          "relative.log", R"(C:	empile.log:stream)",
+                                          R"(C:	emp\..\svc.log)", R"(C:	emp\svc.exe)"};
+            for (const char *path : invalidPaths) {
+                diag_set_log_path_request_t badPath{};
+                std::snprintf(badPath.path, sizeof badPath.path, "%s", path);
+                badPath.path_len = static_cast<std::uint32_t>(std::strlen(path));
+                check(c.request(DIAG_OP_SET_LOG_FILE_PATH, &badPath, sizeof badPath, h, resp) == DIAG_INVALID_REQUEST,
+                      "unsafe log path rejected");
+            }
+            check(host.logPathSets.load() == 2, "invalid log paths do not reach host");
 
             diag_set_log_path_request_t sp3{};
             sp3.flags = 0x8000;
@@ -661,6 +719,11 @@ int main()
             check(st == DIAG_POLICY_DENIED, "lease requires L3 policy");
         }
 
+        if (c.direct) {
+            svc.connectionClosed(c.directId);
+            c.direct = nullptr;
+        }
+
         // 13. Подписка на события и доставка.
         diag_subscribe_request_t sub{};
         sub.topics_mask = 1u << DIAG_TOPIC_SERVICE_STATE;
@@ -702,6 +765,53 @@ int main()
         clientOk = true;
     });
     th.join();
+    // Two distinct elevated clients cannot operate each other's active leases.
+    Client owner;
+    owner.direct = &svc;
+    owner.directId = 100001u;
+    Client other;
+    other.direct = &svc;
+    other.directId = 100002u;
+    const auto elevated = DIAG_AUTH_AUTHENTICATED | DIAG_AUTH_ELEVATED;
+    svc.connectionOpen(owner.directId, AuthInfo{4244, elevated, "mock-owner"});
+    svc.connectionOpen(other.directId, AuthInfo{4245, elevated, "mock-other"});
+    diag_hello_request_t hello{};
+    hello.proto_major = DIAG_IPC_VERSION_MAJOR;
+    diag_frame_header_t h{};
+    std::vector<std::uint8_t> resp;
+    check(owner.request(DIAG_OP_HELLO, &hello, sizeof hello, h, resp) == DIAG_OK, "owner hello");
+    check(other.request(DIAG_OP_HELLO, &hello, sizeof hello, h, resp) == DIAG_OK, "other hello");
+    diag_config_apply_request_t overflow{};
+    overflow.offsets_count = 0xffffu;
+    overflow.rf_count = 1;
+    check(owner.request(DIAG_OP_APPLY_CONFIG, &overflow, sizeof overflow, h, resp) == DIAG_LIMIT_EXCEEDED,
+          "oversized config count blocked");
+    diag_lease_request_t lease{};
+    lease.slot_id = 0;
+    lease.generation = 5;
+    check(owner.request(DIAG_OP_ACQUIRE_EXCLUSIVE_LEASE, &lease, sizeof lease, h, resp) == DIAG_OK, "owner lease");
+    const auto *lr = as<diag_lease_response_t>(resp);
+    const auto id = lr ? lr->lease_id : 0;
+    diag_rdreg_request_t rd{};
+    rd.slot_id = 0;
+    rd.generation = 5;
+    check(other.request(DIAG_OP_RDREG, &rd, sizeof rd, h, resp) == DIAG_NOT_OWNER,
+          "another elevated connection cannot read leased hardware");
+    diag_slot_request_t unlock{};
+    unlock.slot_id = 0;
+    unlock.generation = 5;
+    check(other.request(DIAG_OP_FWDIAG_UNLOCK, &unlock, sizeof unlock, h, resp) == DIAG_NOT_OWNER,
+          "another elevated connection cannot unlock hardware");
+    diag_release_lease_request_t rel{};
+    rel.lease_id = id;
+    check(other.request(DIAG_OP_RELEASE_EXCLUSIVE_LEASE, &rel, sizeof rel, h, resp) == DIAG_NOT_FOUND,
+          "another connection cannot release lease");
+    unlock.generation = 0;
+    check(owner.request(DIAG_OP_FWDIAG_UNLOCK, &unlock, sizeof unlock, h, resp) == DIAG_INVALID_REQUEST,
+          "wildcard generation cannot mutate hardware");
+    check(owner.request(DIAG_OP_RELEASE_EXCLUSIVE_LEASE, &rel, sizeof rel, h, resp) == DIAG_OK, "owner releases lease");
+    svc.connectionClosed(owner.directId);
+    svc.connectionClosed(other.directId);
     svc.stop();
     if (!clientOk) ++g_fail;
     std::printf(g_fail == 0 ? "ALL OK\n" : "FAILURES: %d\n", g_fail);

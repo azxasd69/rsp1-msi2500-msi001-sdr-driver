@@ -49,3 +49,10 @@ The diagnostic-control and service-panel update was integrated into a separate w
 | Rust panel | Formatting, 41 workspace tests and Clippy with warnings denied passed |
 
 The updated binaries were not installed and the hardware diagnostic test was not rerun in this publication check. The earlier local experiment on a single RSP1 demonstrated a 12 MS/s, 14 MHz bandwidth stream; the experimental 15.95 MS/s bulk ceiling still needs sustained hardware validation. No new installer or release assets were produced in this source update.
+
+## v0.2.0 development release
+
+- Windows x64/x86 service, API DLL and WinUSB helper rebuilt. `verify-build.py` confirms both architectures, 24 expected DLL exports and all six DIAG=1/DIAG=2 firmware hashes.
+- FwDiag, NotchBank, experimental packet-format bounds and hardened Diag IPC offline tests passed. The Diag test uses a mock host, a real ordinary-user pipe connection and synthetic elevated test connections.
+- The Rust panel passes formatting, Clippy and workspace tests. Native static-CRT x64 and x86 binaries are packaged with matching API libraries.
+- See [panel review](panel-review.md), [IPC security review](ipc-security-review.md) and [hardware review](experimental-hardware-review.md). Tests on physical hardware used the previous installed service at the user's request. The persistent ADC rate-transition regression prevents claiming validation of the higher-rate modes; the new service restricts rates above 12.083904 MS/s pending retesting.

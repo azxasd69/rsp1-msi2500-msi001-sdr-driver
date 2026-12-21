@@ -36,6 +36,7 @@ pub mod service_cap {
     pub const EXTENDED_EXPERIMENTAL: u32 = 20;
     pub const CONFIG_APPLY: u32 = 21;
     pub const LOG_FILE_PATH: u32 = 22;
+    pub const EXTENDED_FS_OVER12: u32 = 23;
 }
 
 /// Биты `fw_features` из FwDiag Info.
@@ -97,7 +98,7 @@ impl Ownership {
 pub struct ServiceCaps(pub u64);
 
 impl ServiceCaps {
-    const HIGHEST_KNOWN: u32 = service_cap::LOG_FILE_PATH;
+    const HIGHEST_KNOWN: u32 = service_cap::EXTENDED_FS_OVER12;
 
     pub fn has(self, bit: u32) -> bool {
         bit <= Self::HIGHEST_KNOWN && (self.0 & (1u64 << bit)) != 0
@@ -198,13 +199,13 @@ impl CapabilityMatrix {
     }
 
     pub fn l1_allowed(&self) -> bool {
-        self.enhanced && self.policy_level >= 1
+        self.enhanced && self.policy_level >= 1 && self.is_elevated()
     }
 
     /// Право на L3-операции (служба дополнительно требует lease/unlock).
-    /// Локальный аутентифицированный клиент получает L3 без повышения прав.
+    /// Изменения требуют повышенного токена, включая при подключении к старой службе.
     pub fn l3_allowed(&self) -> bool {
-        self.enhanced && self.policy_level >= 3
+        self.enhanced && self.policy_level >= 3 && self.is_elevated()
     }
 
     /// Можно ли запрашивать lease диагностики.
@@ -343,14 +344,20 @@ mod tests {
     use super::*;
 
     fn full_caps() -> u64 {
-        (1u64 << 22) - 1
+        (1u64 << 24) - 1
     }
 
     #[test]
     fn config_apply_requires_l1_and_capability() {
-        let user = CapabilityMatrix::from_welcome(full_caps(), 1, auth_bit::AUTHENTICATED);
+        let user = CapabilityMatrix::from_welcome(full_caps(), 0, auth_bit::AUTHENTICATED);
         assert!(user.config_snapshot());
-        assert!(user.config_apply());
+        assert!(!user.config_apply());
+        let admin = CapabilityMatrix::from_welcome(
+            full_caps(),
+            3,
+            auth_bit::AUTHENTICATED | auth_bit::ELEVATED,
+        );
+        assert!(admin.config_apply());
         let no_cap = CapabilityMatrix::from_welcome(1u64 << 0, 1, auth_bit::AUTHENTICATED);
         assert!(no_cap.enhanced);
         assert!(!no_cap.config_apply());
@@ -376,14 +383,14 @@ mod tests {
         let user = CapabilityMatrix::from_welcome(full_caps(), 1, auth_bit::AUTHENTICATED);
         assert!(user.enhanced);
         assert!(!user.is_elevated());
-        assert!(user.l1_allowed());
+        assert!(!user.l1_allowed());
         assert!(!user.l3_allowed());
         assert!(!user.lease_allowed());
 
-        // L3 и lease доступны по policy_level=3 без elevated-бита.
+        // An older service may advertise L3 for an ordinary user; the panel still requires elevation.
         let local = CapabilityMatrix::from_welcome(full_caps(), 3, auth_bit::AUTHENTICATED);
-        assert!(local.l3_allowed());
-        assert!(local.lease_allowed());
+        assert!(!local.l3_allowed());
+        assert!(!local.lease_allowed());
 
         let admin = CapabilityMatrix::from_welcome(
             full_caps(),

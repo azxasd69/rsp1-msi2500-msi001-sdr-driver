@@ -35,6 +35,9 @@ Name: "winusb"; Description: "Install WinUSB on a machine without an existing bi
 [Files]
 Source: "{#Package}\*"; DestDir: "{app}\package"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[Icons]
+Name: "{autoprograms}\RSP1 SDR Driver\RSP Service Panel"; Filename: "{autopf}\SDRplay\Panel\rsp-service-panel.exe"; WorkingDir: "{autopf}\SDRplay\Panel"
+
 [UninstallDelete]
 Type: files; Name: "{app}\setup-state.json"
 Type: files; Name: "{app}\setup.log"
@@ -61,8 +64,8 @@ end;
 procedure InitializeWizard();
 begin
   WizardForm.WelcomeLabel2.Caption :=
-    'Install the API service, compatible client libraries and firmware for RSP1 receivers.' + #13#10#13#10 +
-    'Close SDR applications and unplug the receiver before continuing. Setup saves the previous runtime for rollback.';
+    'Install the API service, compatible client libraries, firmware and RSP Service Panel for RSP1 receivers.' + #13#10#13#10 +
+    'Close SDR applications and the Service Panel, and unplug the receiver before continuing. Setup saves the previous runtime for rollback.';
 end;
 
 function RunSetupAction(Action, Extra: String): Integer;

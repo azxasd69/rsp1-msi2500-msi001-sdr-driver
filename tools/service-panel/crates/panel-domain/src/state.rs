@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 use crate::capabilities::ConnectionSnapshot;
 use crate::config::{ConfigApplyResult, ConfigDraft, ConfigSnapshot};
 use crate::diag::{
-    AuditEntry, DeviceParamsView, DiagResponse, DiagTag, EventView, FwLogView, LogEntry,
-    MonitorData,
+    section, AuditEntry, DeviceParamsView, DeviceView, DiagResponse, DiagTag, EventView, FwLogView,
+    LogEntry, MonitorData,
 };
 use crate::domain::{DeviceInfo, DeviceParamsEdit, ServiceSnapshot};
 use crate::messages::{ActionEvent, ApiEvent, DiagEvent};
@@ -82,12 +82,24 @@ pub struct HistoryPoint {
     pub blocks_per_s: f64,
     pub published_per_s: f64,
     pub gap_delta: u64,
+    pub gap_samples_delta: u64,
     pub iso_error_delta: u64,
+    pub transport_bytes_per_s: Option<f64>,
 }
 
 pub const MAX_HISTORY_POINTS: usize = 120;
 
-type HistoryPrev = (u16, u64, u64, u64, u64, u64);
+struct HistoryPrev {
+    slot_id: u16,
+    generation: u32,
+    ts_ns: u64,
+    blocks: u64,
+    published: u64,
+    gap_blocks: u64,
+    gap_samples: u64,
+    iso_errors: u64,
+    transport_bytes: Option<u64>,
+}
 
 #[derive(Default)]
 pub struct MonitorState {
@@ -121,27 +133,47 @@ impl MonitorState {
 
     /// Учитывает очередной снимок устройства: считает скорости и дельты относительно
     /// предыдущего снимка того же слота (для графиков).
-    pub fn record(
-        &mut self,
-        slot_id: u16,
-        ts_ns: u64,
-        blocks: u64,
-        published: u64,
-        gap_blocks: u64,
-        iso_errors: u64,
-    ) {
-        if let Some((pslot, pts, pblocks, ppublished, pgap, piso)) = self.prev {
-            if pslot != slot_id {
+    pub fn record(&mut self, snap: &DeviceView) {
+        if !snap.streaming {
+            self.reset_history();
+            return;
+        }
+        let current = HistoryPrev {
+            slot_id: snap.slot_id,
+            generation: snap.generation,
+            ts_ns: snap.ts_mono_ns,
+            blocks: snap.dstats.blocks,
+            published: snap.dstats.published,
+            gap_blocks: snap.dstats.gap_blocks,
+            gap_samples: snap.dstats.gap_samples,
+            iso_errors: snap.tstats.iso_errors,
+            transport_bytes: (snap.sections_mask & section::TRANSPORT_STATS != 0)
+                .then_some(snap.tstats.bytes_queued),
+        };
+        if let Some(previous) = &self.prev {
+            if previous.slot_id != current.slot_id
+                || previous.generation != current.generation
+                || current.blocks < previous.blocks
+                || current.published < previous.published
+                || current.gap_samples < previous.gap_samples
+            {
                 self.history.clear();
-            } else if ts_ns > pts {
-                let dt = (ts_ns - pts) as f64 / 1e9;
+            } else if current.ts_ns > previous.ts_ns {
+                let dt = (current.ts_ns - previous.ts_ns) as f64 / 1e9;
                 if dt >= 0.01 {
+                    let transport_bytes_per_s = current
+                        .transport_bytes
+                        .zip(previous.transport_bytes)
+                        .and_then(|(now, last)| now.checked_sub(last))
+                        .map(|delta| delta as f64 / dt);
                     self.history.push_back(HistoryPoint {
-                        ts_ns,
-                        blocks_per_s: blocks.saturating_sub(pblocks) as f64 / dt,
-                        published_per_s: published.saturating_sub(ppublished) as f64 / dt,
-                        gap_delta: gap_blocks.saturating_sub(pgap),
-                        iso_error_delta: iso_errors.saturating_sub(piso),
+                        ts_ns: current.ts_ns,
+                        blocks_per_s: (current.blocks - previous.blocks) as f64 / dt,
+                        published_per_s: (current.published - previous.published) as f64 / dt,
+                        gap_delta: current.gap_blocks.saturating_sub(previous.gap_blocks),
+                        gap_samples_delta: current.gap_samples - previous.gap_samples,
+                        iso_error_delta: current.iso_errors.saturating_sub(previous.iso_errors),
+                        transport_bytes_per_s,
                     });
                     while self.history.len() > MAX_HISTORY_POINTS {
                         self.history.pop_front();
@@ -151,7 +183,7 @@ impl MonitorState {
         } else {
             self.history.clear();
         }
-        self.prev = Some((slot_id, ts_ns, blocks, published, gap_blocks, iso_errors));
+        self.prev = Some(current);
     }
 
     pub fn reset_history(&mut self) {
@@ -676,14 +708,7 @@ impl PanelState {
                             self.hw.unlock_ttl_actual = None;
                         }
                     }
-                    self.monitor.record(
-                        snap.slot_id,
-                        snap.ts_mono_ns,
-                        snap.dstats.blocks,
-                        snap.dstats.published,
-                        snap.dstats.gap_blocks,
-                        snap.tstats.iso_errors,
-                    );
+                    self.monitor.record(snap);
                 } else {
                     self.monitor.reset_history();
                 }
@@ -698,8 +723,17 @@ impl PanelState {
                 self.logs.busy = false;
             }
             DiagResponse::Audit { entries, next_seq } => {
-                self.audit.entries = entries;
-                self.audit.next_seq = next_seq;
+                let previous_seq = self.audit.next_seq;
+                self.audit
+                    .entries
+                    .extend(entries.into_iter().filter(|entry| entry.seq > previous_seq));
+                const AUDIT_HISTORY_LIMIT: usize = 200;
+                if self.audit.entries.len() > AUDIT_HISTORY_LIMIT {
+                    self.audit
+                        .entries
+                        .drain(..self.audit.entries.len() - AUDIT_HISTORY_LIMIT);
+                }
+                self.audit.next_seq = next_seq.max(previous_seq);
                 self.audit.error = None;
                 self.audit.busy = false;
             }
@@ -1113,15 +1147,19 @@ mod tests {
         ) -> DeviceView {
             DeviceView {
                 slot_id: slot,
+                streaming: true,
                 ts_mono_ns: ts,
+                sections_mask: section::TRANSPORT_STATS,
                 dstats: DeviceStatsView {
                     blocks,
                     published,
                     gap_blocks: gaps,
+                    gap_samples: gaps * 100,
                     ..Default::default()
                 },
                 tstats: TransportStatsView {
                     iso_errors: iso_err,
+                    bytes_queued: blocks * 1024,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1144,6 +1182,15 @@ mod tests {
         assert!((st.monitor.published_series()[0] - 190.0).abs() < 1e-6);
         assert_eq!(st.monitor.gap_series(), vec![2.0]);
         assert_eq!(st.monitor.iso_error_series(), vec![1.0]);
+        assert_eq!(st.monitor.history[0].gap_samples_delta, 200);
+        assert_eq!(st.monitor.history[0].transport_bytes_per_s, Some(204800.0));
+        let mut next = snap(0, 3_000_000_000, 500, 480, 2, 1);
+        next.generation = 1;
+        st.monitor.record(&next);
+        assert!(
+            st.monitor.history.is_empty(),
+            "new generation resets history"
+        );
         // Смена слота очищает историю.
         st.apply_diag_response(Ok(DiagResponse::Monitor(MonitorData {
             slots: vec![],

@@ -92,6 +92,7 @@ private:
     void audit(std::uint32_t connId, std::uint16_t opcode, diag_status st, std::uint16_t slot,
                const std::string &what);
     diag_status checkLevel(std::uint32_t connId, std::uint8_t required);
+    diag_status requireLease(std::uint32_t connId, std::uint16_t slot, std::uint32_t generation);
     diag_status requireUnlock(std::uint32_t connId, std::uint16_t slot, std::uint32_t generation,
                               std::uint64_t now);
 
@@ -101,6 +102,8 @@ private:
     EventBus events_;
     PolicyEngine policy_;
 
+    // Serialize policy checks with hardware calls, expiry and disconnect cleanup.
+    std::mutex operationMtx_;
     std::mutex stateMtx_;
     std::vector<std::unique_ptr<ConnEntry>> conns_;
 

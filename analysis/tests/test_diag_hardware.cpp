@@ -52,7 +52,9 @@ struct Client {
     bool open()
     {
         for (int i = 0; i < 200; ++i) {
-            h = CreateFileW(DIAG_IPC_PIPE_NAME_W, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
+            h = CreateFileW(DIAG_IPC_PIPE_NAME_W, FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES |
+                            FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, 0, nullptr, OPEN_EXISTING,
+                            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                             nullptr);
             if (h != INVALID_HANDLE_VALUE) break;
             Sleep(10);
@@ -278,6 +280,22 @@ int main()
     st = c.request(DIAG_OP_GET_DEVICE_SNAPSHOT, &sreq, sizeof sreq, h, resp);
     check(st == DIAG_NOT_FOUND, "device snapshot without owner -> NotFound");
     if (st != DIAG_NOT_FOUND) printErr("snapshot", st, resp);
+
+    if (!elevated) {
+        diag_set_log_level_request_t denied{};
+        denied.level = 2;
+        denied.slot_id = DIAG_IPC_SLOT_NONE;
+        check(c.request(DIAG_OP_SET_LOG_LEVEL, &denied, sizeof denied, h, resp) == DIAG_POLICY_DENIED,
+              "ordinary client is read-only");
+        diag_lease_request_t deniedLease{};
+        deniedLease.slot_id = slot.slot_id;
+        deniedLease.generation = slot.generation;
+        check(c.request(DIAG_OP_ACQUIRE_EXCLUSIVE_LEASE, &deniedLease, sizeof deniedLease, h, resp) == DIAG_POLICY_DENIED,
+              "ordinary client cannot lease hardware");
+        c.close();
+        std::printf(g_fail == 0 ? "ALL OK (read-only; elevated test required for mutation)\n" : "FAILURES: %d\n", g_fail);
+        return g_fail == 0 ? 0 : 1;
+    }
 
     // L1: уровень лога, reload notch, очистка кольца.
     const std::uint8_t testLevel = 2; // Warning + Error + Message (журнал EEPROM backup)
@@ -806,10 +824,8 @@ int main()
     std::printf("     generation %u -> %u\n", gen, afterRel.generation);
 
     st = c.request(DIAG_OP_RDREG, &rd, sizeof rd, h, resp);
-    const auto *ged2 = as<diag_error_detail_t>(resp);
-    check(st == DIAG_GENERATION_MISMATCH && ged2 && ged2->message[0] != '\0',
-          "old generation after release -> GenerationMismatch");
-    if (st != DIAG_GENERATION_MISMATCH) printErr("rdreg old gen", st, resp);
+    check(st == DIAG_NOT_OWNER, "old generation after release cannot access hardware");
+    if (st != DIAG_NOT_OWNER) printErr("rdreg old gen", st, resp);
     rd.generation = afterRel.generation;
     st = c.request(DIAG_OP_RDREG, &rd, sizeof rd, h, resp);
     check(st == DIAG_NOT_OWNER, "L3 after release (new gen) -> NotOwner");

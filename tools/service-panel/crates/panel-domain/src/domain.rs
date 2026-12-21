@@ -186,9 +186,17 @@ impl HostState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ServiceControlAccess {
+    pub start: bool,
+    pub stop: bool,
+    pub resume: bool,
+}
+
 #[derive(Clone)]
 pub struct ServiceSnapshot {
     pub status: Result<ServiceStatus, String>,
+    pub control_access: ServiceControlAccess,
     pub image: Option<String>,
     pub image_size: Option<u64>,
     pub log_path: Option<String>,
@@ -205,6 +213,7 @@ impl ServiceSnapshot {
     pub fn initial() -> Self {
         Self {
             status: Err("нет данных".to_string()),
+            control_access: ServiceControlAccess::default(),
             image: None,
             image_size: None,
             log_path: None,

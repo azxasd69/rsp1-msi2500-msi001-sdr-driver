@@ -85,7 +85,6 @@ pub struct SystemDiagMonitor {
     retry_interval: Duration,
     last_service: ServicePanelSnapshot,
     pipe_name: Option<String>,
-    log_path_checked: bool,
 }
 
 impl Default for SystemDiagMonitor {
@@ -110,7 +109,6 @@ impl SystemDiagMonitor {
             retry_interval: Duration::from_secs(3),
             last_service: ServicePanelSnapshot::initial(),
             pipe_name,
-            log_path_checked: false,
         }
     }
 
@@ -143,14 +141,6 @@ impl SystemDiagMonitor {
                     let welcome = client.welcome();
                     self.state = enhanced_state(&welcome, &snap);
                     self.last_service = panel_snapshot_from_service(&snap);
-                    // Автонастройка файлового лога службы (один раз за сессию): просим
-                    // службу (LocalSystem) прописать путь по умолчанию, если она умеет.
-                    if !self.log_path_checked
-                        && (welcome.service_caps & (1u64 << service_cap::LOG_FILE_PATH)) != 0
-                    {
-                        let _ = client.set_log_file_path(None, 2000);
-                        self.log_path_checked = true;
-                    }
                     self.client = Some(client);
                 }
                 Err(e) => {
@@ -991,6 +981,7 @@ fn panel_snapshot_from_service(snap: &wire::ServiceSnapshot) -> ServicePanelSnap
             pid: snap.pid,
             controls_accepted: 0,
         }),
+        control_access: Default::default(),
         image: None,
         image_size: None,
         log_path: None,

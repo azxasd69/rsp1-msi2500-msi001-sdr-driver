@@ -1,4 +1,4 @@
-param([string]$CompilerBin = '')
+param([string]$CompilerBin = '', [string]$ServiceBuild = '')
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -10,13 +10,27 @@ $compiler = if ($CompilerBin) { Join-Path $CompilerBin 'g++.exe' } else { 'g++' 
 
 foreach ($test in @(
     @{Name = 'test_fwdiag'; Impl = 'core/device/common/FwDiag.cpp'},
-    @{Name = 'test_notch'; Impl = 'core/dsp/NotchBank.cpp'}
+    @{Name = 'test_notch'; Impl = @('core/dsp/NotchBank.cpp')},
+    @{Name = 'test_experimental_formats'; Impl = @('core/device/rsp1b/Rsp1bCalc.cpp', 'core/device/rsp1b/Rsp1bTables.cpp')}
 )) {
     $exe = Join-Path $out ($test.Name + '.exe')
+    $impl = @($test.Impl | ForEach-Object { Join-Path $src $_ })
     & $compiler -std=c++20 -O2 -Wall -Wextra -Wpedantic -static "-I$src" "-I$inc" `
-        (Join-Path $repo "analysis/tests/$($test.Name).cpp") (Join-Path $src $test.Impl) -o $exe
+        (Join-Path $repo "analysis/tests/$($test.Name).cpp") @impl -o $exe
     if ($LASTEXITCODE -ne 0) { throw "Build failed: $($test.Name)" }
     Push-Location $out
     try { & $exe; if ($LASTEXITCODE -ne 0) { throw "Test failed: $($test.Name)" } }
     finally { Pop-Location }
+}
+
+# Optional real named-pipe test against a mock host, linked with the x64 service libraries.
+if ($ServiceBuild) {
+    $lib = (Resolve-Path -LiteralPath $ServiceBuild).Path
+    $exe = Join-Path $out 'test_diag_ipc.exe'
+    & $compiler -std=c++20 -O2 -Wall -Wextra -Wpedantic "-I$src" "-isystem$inc" `
+        (Join-Path $repo 'analysis/tests/test_diag_ipc.cpp') `
+        (Join-Path $lib 'libsdrplay_core.a') (Join-Path $lib 'libsdrplay_platform.a') -ladvapi32 -o $exe
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed: test_diag_ipc' }
+    & $exe
+    if ($LASTEXITCODE -ne 0) { throw 'Test failed: test_diag_ipc' }
 }

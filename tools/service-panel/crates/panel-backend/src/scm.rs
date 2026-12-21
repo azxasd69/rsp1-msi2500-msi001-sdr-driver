@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use panel_domain::domain::ServiceStatus;
+use panel_domain::domain::{ServiceControlAccess, ServiceStatus};
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
@@ -110,6 +110,32 @@ pub fn query_status() -> Result<ServiceStatus, String> {
             pid: ssp.dwProcessId,
             controls_accepted: ssp.dwControlsAccepted,
         })
+    }
+}
+
+pub fn query_control_access() -> ServiceControlAccess {
+    unsafe {
+        let Some(scm) = ScHandle::new(OpenSCManagerW(
+            std::ptr::null(),
+            std::ptr::null(),
+            SC_MANAGER_CONNECT,
+        )) else {
+            return ServiceControlAccess::default();
+        };
+        let name = wide(SERVICE_NAME);
+        let allowed = |access| {
+            ScHandle::new(OpenServiceW(
+                scm.0,
+                name.as_ptr(),
+                access | SERVICE_QUERY_STATUS,
+            ))
+            .is_some()
+        };
+        ServiceControlAccess {
+            start: allowed(SERVICE_START),
+            stop: allowed(SERVICE_STOP),
+            resume: allowed(SERVICE_PAUSE_CONTINUE),
+        }
     }
 }
 

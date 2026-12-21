@@ -39,6 +39,7 @@
 
 #if defined(_WIN32)
 #include "platform/windows/WindowsService.h"
+#include "platform/windows/WinCommon.h"
 #endif
 
 #ifndef SDRPLAY_FIRMWARE_DIR
@@ -125,7 +126,15 @@ int main()
             if (envPath && *envPath) notchPath = envPath;
             else notchPath = defaultNotchConfigPath();
             cfg.notchConfigPath = notchPath;
-            std::ifstream notchFile(notchPath);
+            std::ifstream notchFile;
+#if defined(_WIN32)
+            if (platform::win::protectedServiceDataPath(platform::win::toWide(notchPath), false, true))
+                notchFile.open(notchPath);
+            else
+                sink->write(platform::LogPriority::Warning, "notch config path is not a protected OpenRSP file");
+#else
+            notchFile.open(notchPath);
+#endif
             dsp::NotchConfig ncfg;
             std::string nerr;
             bool loaded = false;

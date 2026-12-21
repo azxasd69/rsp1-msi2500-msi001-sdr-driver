@@ -95,15 +95,6 @@ Protocol::Protocol(std::uint8_t hwVer, sdrplay_api_DevParamsT *dev, sdrplay_api_
 void Protocol::applyExperimentalPacket(FsState &st) const
 {
     const std::uint32_t exp = exp_;
-    const unsigned fmt = (exp & kExpFormatMask) >> kExpFormatShift;
-    switch (fmt) {
-    case 1: st.spp = 252; st.reg7 = 0x014u; break;
-    case 2: st.spp = 336; st.reg7 = 0x005u; break;
-    case 3: st.spp = 384; st.reg7 = 0x0A5u; break;
-    case 4: st.spp = 504; st.reg7 = 0xC94u; break;
-    case 5: st.spp = 504; st.reg7 = 0x414u; break;
-    default: break;
-    }
     if (exp & kExpSwapIq) st.reg7 |= 0x200u;
     if (exp & kExpBypassDecim) st.reg7 |= 0x008u;
 }
@@ -235,9 +226,7 @@ bool validateParams(Model model, const sdrplay_api_DevParamsT &d, const sdrplay_
         e = {dfn, __LINE__, fmt("ppm out of range (%f:%f) = %f", -1000.0, 1000.0, d.ppm)};
         return false;
     }
-    // > 12.1 MHz is supported only in bulk (mode 1) zero-IF (ifType 0), up to 15.95 MHz
-    const bool bulkZeroIf = (raw(d.mode) == 1 && raw(c.tunerParams.ifType) == 0);
-    const double maxFs = !allowOver10 ? 10000000.0 : (bulkZeroIf ? 15950000.0 : 12100000.0);
+    const double maxFs = allowOver10 ? kExpMaxFsHz : 10000000.0;
     if (!(d.fsFreq.fsHz >= 2000000.0 && d.fsFreq.fsHz <= maxFs)) {
         e = {dfn, __LINE__, fmt("fsFreq fsHz out of range (%f:%f) = %f", 2000000.0, maxFs, d.fsFreq.fsHz)};
         return false;
@@ -347,7 +336,8 @@ int Protocol::init()
 
     // stream state for the sample rate
     FsState st;
-    if (rsp1b::fsState(dev_.fsFreq.fsHz, raw(ch_.tunerParams.ifType) != 0, raw(dev_.mode) == 1, st) != 0) {
+    if (rsp1b::fsState(dev_.fsFreq.fsHz, raw(ch_.tunerParams.ifType) != 0, raw(dev_.mode) == 1, st,
+                       (exp_ & kExpFormatMask) >> kExpFormatShift) != 0) {
         err(OPENRSP_HERE, fmt("fsMHz out of range %.3f", dev_.fsFreq.fsHz / 1e6));
         initFailStage_ = kInitChannelState;
         return sdrplay_api_OutOfRange;
@@ -806,9 +796,7 @@ int Protocol::programSampleRate()
     }
     AdcPll p;
     const double fsHz = dev_.fsFreq.fsHz;
-    // > 12.1 MHz is supported only in bulk (mode 1) zero-IF (ifType 0), up to 15.95 MHz
-    const bool bulkZeroIf = (raw(dev_.mode) == 1 && raw(ch_.tunerParams.ifType) == 0);
-    const double maxFs = !(exp_ & kExpFsOver10) ? 10000000.0 : (bulkZeroIf ? 15950000.0 : 12100000.0);
+    const double maxFs = (exp_ & kExpFsOver10) ? kExpMaxFsHz : 10000000.0;
     if (!(2000000.0 <= fsHz && fsHz <= maxFs)) {
         err(OPENRSP_HERE, fmt("fsHz out of range %.6fHz ", fsHz));
         return sdrplay_api_OutOfRange;
@@ -831,10 +819,7 @@ int Protocol::programSampleRate()
 int Protocol::writeRate()
 {
     for (int i = 0; i < 16; ++i) {
-        if (!fsPending_) {
-            programSampleRate();
-            return 0;
-        }
+        if (!fsPending_) return programSampleRate();
         io_.sleepMs(25);
     }
     dev_.resetFlags.resetFsUpdate = 1;
@@ -1359,14 +1344,18 @@ int Protocol::update(int tuner, std::uint32_t reason, std::uint32_t ext1)
 
     if (reason & sdrplay_api_Update_Dev_Fs) {
         FsState st;
-        r = rsp1b::fsState(dev_.fsFreq.fsHz, raw(ch_.tunerParams.ifType) != 0, raw(dev_.mode) == 1, st);
+        const double maxFs = (exp_ & kExpFsOver10) ? kExpMaxFsHz : 10000000.0;
+        if (!(dev_.fsFreq.fsHz >= 2000000.0 && dev_.fsFreq.fsHz <= maxFs))
+            return step("sample-rate state update", sdrplay_api_OutOfRange);
+        r = rsp1b::fsState(dev_.fsFreq.fsHz, raw(ch_.tunerParams.ifType) != 0, raw(dev_.mode) == 1, st,
+                            (exp_ & kExpFormatMask) >> kExpFormatShift);
         if (r != 0) {
             err(OPENRSP_HERE, fmt("fsMHz out of range %.3f", dev_.fsFreq.fsHz / 1e6));
             return step("sample-rate state update", r);
         }
         applyExperimentalPacket(st);
         const double oldMix = mix_;
-        if (st.spp == fs_.spp && st.D == fs_.D && st.V == fs_.V) {
+        if (st.spp == fs_.spp && st.D == fs_.D && st.V == fs_.V && st.alt == fs_.alt && st.reg7 == fs_.reg7) {
             fs_.wrapThr = st.wrapThr;
             fs_.fsMHz = st.fsMHz;
             configureDownConverter();

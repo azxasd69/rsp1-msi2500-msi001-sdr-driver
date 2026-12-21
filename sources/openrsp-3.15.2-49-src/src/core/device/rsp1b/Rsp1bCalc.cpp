@@ -15,11 +15,13 @@
 // not, see <https://www.gnu.org/licenses/>.
 
 #include "core/device/rsp1b/Rsp1bCalc.h"
+#include "core/device/Experimental.h"
 
 #include "core/api/ApiTypes.h"
 #include "core/device/rsp1b/Rsp1bTables.h"
 #include "core/dsp/DspCommon.h"
 
+#include <cmath>
 #include <iterator>
 #include <limits>
 
@@ -93,19 +95,33 @@ constexpr FsFormat kLowIfFormats[] = {
 } // namespace
 
 // ------------------------------------------------------------------ bridge
-int fsState(double fsHz, bool lowIf, bool bulk, FsState &out)
+int fsState(double fsHz, bool lowIf, bool bulk, FsState &out, unsigned forcedFormat)
 {
-    // Sample-rate dependent packet format and ADC dividers.
+    // Sample-rate dependent packet format and ADC dividers. Select a format and
+    // its USB alternate setting together, including for an experimental override.
     const double f = fsHz / 1000000.0;
+    if (!std::isfinite(f) || f <= 0.0 || forcedFormat > 5)
+        return sdrplay_api_OutOfRange;
+    // The host decoder chooses real vs complex for 504 samples from the IF
+    // mode. Reject incompatible overrides before sending any register writes.
+    if (forcedFormat != 0 && (lowIf != (forcedFormat == 5)))
+        return sdrplay_api_OutOfRange;
+    constexpr int forcedSamples[] = {0, 252, 336, 384, 504, 504};
+    const int spp = forcedSamples[forcedFormat];
     const FsFormat *first = lowIf ? std::begin(kLowIfFormats) : std::begin(kZeroIfFormats);
-    const FsFormat *last = lowIf ? std::end(kLowIfFormats) - 1 : std::end(kZeroIfFormats) - 1;
-    // Above the ISO packet-rate limit of the last format (504 spp alt 1 = 12.084 MHz) only
-    // zero-IF bulk (alt 3) is supported: the same 504-sample format is clocked by USB bulk,
-    // up to kMaxBulkFsMHz (the ADC PLL limit, see above).
-    const bool overIso = !fits(f, *last);
-    if (overIso && (!bulk || lowIf || f > kMaxBulkFsMHz)) return sdrplay_api_OutOfRange; // caller reports fsMHz out of range
-    const FsFormat *p = first;
-    while (p < last && !fits(f, *p)) ++p;
+    const FsFormat *end = lowIf ? std::end(kLowIfFormats) : std::end(kZeroIfFormats);
+    const FsFormat *p = nullptr;
+    for (const FsFormat *candidate = first; candidate != end; ++candidate) {
+        if ((spp == 0 || candidate->spp == spp) && fits(f, *candidate)) {
+            p = candidate;
+            break;
+        }
+    }
+    // Above the ISO cap, only the 504-complex bulk format is supported.
+    // Other forced formats use their measured packet-rate bounds.
+    if (!p && bulk && !lowIf && (forcedFormat == 0 || forcedFormat == 4) && f <= kMaxBulkFsMHz)
+        p = end - 1;
+    if (!p) return sdrplay_api_OutOfRange;
     FsState s;
     s.fsMHz = f;
     s.alt = p->alt;
@@ -137,7 +153,7 @@ int fsState(double fsHz, bool lowIf, bool bulk, FsState &out)
 int adcPll(double fsHz, double ppm, int D, int V, std::uint8_t reCal, AdcPll &out, bool allowOver10)
 {
     // ADC PLL INT/FRAC for fsHz
-    const double maxFs = allowOver10 ? 15950000.0 : 10000000.0;
+    const double maxFs = allowOver10 ? kExpMaxFsHz : 10000000.0;
     if (!(2000000.0 <= fsHz && fsHz <= maxFs)) return sdrplay_api_OutOfRange; // the caller reports the fsHz value as out of range
     const double n = 12.0 * D * fsHz / kAdcRefHz * (1.0 - ppm * 1e-6);
     const int i = truncToI32(n);

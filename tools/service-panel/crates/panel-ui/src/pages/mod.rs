@@ -102,16 +102,7 @@ impl PageContext<'_> {
 
     pub fn refresh_audit(&mut self) {
         if self.state.audit.begin() {
-            let after = if self.state.audit.entries.is_empty() {
-                0
-            } else {
-                self.state
-                    .audit
-                    .entries
-                    .last()
-                    .map(|a| a.seq.saturating_sub(1))
-                    .unwrap_or(0)
-            };
+            let after = self.state.audit.next_seq;
             self.diag_request(DiagRequest::Audit {
                 after_seq: after,
                 max_records: 32,

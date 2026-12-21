@@ -54,15 +54,12 @@ fn spark_metric(
         .last()
         .map(|v| format!("{v:.1} {unit}"))
         .unwrap_or_else(|| format!("— {unit}"));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(title).size(11.5).color(MUTED))
             .on_hover_text(tip);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(value).monospace().size(11.0).color(TEXT))
-                .on_hover_text(tip);
-        });
+        ui.label(RichText::new(value).monospace().size(11.0).color(TEXT))
+            .on_hover_text(tip);
     });
-    hint_text(ui, tip);
     sparkline(ui, l, values, color, 44.0);
 }
 
@@ -126,7 +123,7 @@ fn stat_tile<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(196.0);
+            ui.set_min_height(136.0);
             add(ui)
         })
         .inner
@@ -141,7 +138,7 @@ fn receiver_tile(ui: &mut egui::Ui, label: &str, value: &str, detail: &str, tip:
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(96.0);
+            ui.set_min_height(74.0);
             ui.label(RichText::new(label).size(11.5).color(MUTED))
                 .on_hover_text(tip);
             ui.add(
@@ -155,7 +152,6 @@ fn receiver_tile(ui: &mut egui::Ui, label: &str, value: &str, detail: &str, tip:
                     .on_hover_text(tip);
             }
             ui.add_space(2.0);
-            hint_text(ui, tip);
         });
 }
 
@@ -187,8 +183,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                 ui,
                 l.pick("Мониторинг", "Monitoring"),
                 l.pick(
-                    "Показатели принятого сигнала, состояние приёмника и диагностика службы",
-                    "Received signal metrics, receiver state and service diagnostics",
+                    "Текущий приём, загрузка транспорта и стабильность потока",
+                    "Live reception, transport load and stream stability",
                 ),
                 |ui| {
                     if btn_secondary(
@@ -308,10 +304,133 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                 }
             };
 
+            // The live dashboard does not require the panel to own the receiver.
+            let snapshot = monitor_data.as_ref().and_then(|d| d.snapshot.as_ref());
+            let latest = ctx.state.monitor.history.back();
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let (status, fg, bg) = if usb.stream_active {
+                        (l.pick("Приём активен", "Reception active"), SUCCESS, SUCCESS_BG)
+                    } else if usb.present {
+                        (l.pick("Приём остановлен", "Reception stopped"), MUTED, SURFACE_2)
+                    } else if usb.known {
+                        (l.pick("Приёмник не найден", "Receiver not found"), WARNING, WARNING_BG)
+                    } else {
+                        (l.pick("Ожидание данных", "Waiting for data"), MUTED, SURFACE_2)
+                    };
+                    badge(ui, status, fg, bg);
+                    if let Some(serial) = &usb.serial {
+                        ui.label(RichText::new(format!("RSP1  ·  {serial}")).size(14.0).strong().color(TEXT));
+                    }
+                    if let (Some(mode), Some(alt)) = (usb.mode, usb.alt) {
+                        ui.label(RichText::new(format!("{} / alt {alt}", if mode == 1 { "Bulk" } else { "ISO" })).color(ACCENT_TEXT));
+                    }
+                    if usb.owner == Some(panel_domain::diag::owner_kind::LEGACY) {
+                        ui.label(RichText::new(l.pick("управляется приложением", "controlled by application")).size(11.5).color(MUTED));
+                    } else if usb.owner == Some(panel_domain::diag::owner_kind::DIAG_LEASE) {
+                        ui.label(RichText::new(l.pick("диагностическая аренда", "diagnostic lease")).size(11.5).color(MUTED));
+                    }
+                });
+                ui.add_space(8.0);
+                let params = snapshot.filter(|s| s.params.valid).map(|s| &s.params);
+                let rf = params.map(|p| i18n::fmt_hz(l, p.rf_hz)).unwrap_or_else(|| "—".into());
+                let fs = params.map(|p| format!("{:.3} {}", p.fs_hz / 1e6, l.pick("Мвыб/с", "MS/s"))).unwrap_or_else(|| "—".into());
+                let throughput = latest.and_then(|p| p.transport_bytes_per_s)
+                    .map(|v| format!("{:.1} {}", v / 1e6, l.pick("МБ/с", "MB/s"))).unwrap_or_else(|| "—".into());
+                let published = latest.map(|p| format!("{:.0} {}", p.published_per_s, l.pick("бл/с", "blocks/s"))).unwrap_or_else(|| "—".into());
+                three_columns(ui, 185.0,
+                    |ui| receiver_tile(ui, l.pick("Центр RF", "RF center"), &rf, &fs,
+                        l.pick("Настроенная RF-частота и заданная частота дискретизации; не измеренная скорость.", "Configured RF center and sample rate; not measured throughput.")),
+                    |ui| receiver_tile(ui, l.pick("Скорость USB", "USB throughput"), &throughput, &published,
+                        l.pick("Прирост байтов USB-очереди и переданных приложению блоков между снимками.", "USB queue byte and consumer block rates between snapshots.")),
+                    |ui| {
+                        let gaps = snapshot.filter(|s| s.sections_mask & section::DEVICE_STATS != 0)
+                            .map(|s| fmt_count(s.dstats.gap_samples)).unwrap_or_else(|| "—".into());
+                        let delta = latest.map(|p| l.fmt(
+                            || format!("+{} за снимок", fmt_count(p.gap_samples_delta)),
+                            || format!("+{} per snapshot", fmt_count(p.gap_samples_delta)),
+                        )).unwrap_or_default();
+                        receiver_tile(ui, l.pick("Пропущено отсчётов", "Missing samples"), &gaps, &delta,
+                            l.pick("Накопленные пропуски отсчётов и прирост за последний интервал.", "Total missing samples and the increase over the latest interval."));
+                    },
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(s) = snapshot {
+                        if s.sections_mask & section::DEVICE_STATS != 0 {
+                            badge(ui, &format!("{} {}", l.pick("Ошибки чтения", "Read errors"), fmt_count(s.dstats.read_errors)),
+                                if s.dstats.read_errors > 0 { WARNING } else { TEXT },
+                                if s.dstats.read_errors > 0 { WARNING_BG } else { SURFACE_2 });
+                        }
+                    }
+                    if let Some(v) = usb.overflows {
+                        badge(ui, &format!("{} {}", l.pick("Переполнения", "Overflows"), fmt_count(v)),
+                            if v > 0 { WARNING } else { TEXT }, if v > 0 { WARNING_BG } else { SURFACE_2 });
+                    }
+                    if let Some(v) = host.cpu_percent {
+                        badge(ui, &format!("CPU {v:.1}%"), load_color(v), SURFACE_2);
+                    }
+                    if let Some(v) = host.memory_used_percent() {
+                        badge(ui, &format!("{} {v:.0}%", l.pick("ОЗУ", "RAM")), load_color(v), SURFACE_2);
+                    }
+                });
+            });
+            ui.add_space(12.0);
+
+            card(ui, |ui| {
+                let points = ctx.state.monitor.history.len();
+                card_header(
+                    ui,
+                    l.pick("Динамика потока", "Stream dynamics"),
+                    Some(l.pick(
+                        "Последние 120 снимков · обновление примерно раз в секунду",
+                        "Last 120 snapshots · refreshed approximately once per second",
+                    )),
+                    |ui| {
+                        badge(
+                            ui,
+                            &l.fmt(|| format!("точек {points}"), || format!("points {points}")),
+                            TEXT,
+                            SURFACE_2,
+                        );
+                    },
+                );
+                if ctx.state.monitor.history.is_empty() {
+                    ui.label(
+                        RichText::new(l.pick(
+                            "При активном потоке графики появятся через 2–3 секунды. Подойдёт любое приложение, использующее службу.",
+                            "Charts appear 2–3 seconds after reception starts in any application using the service.",
+                        ))
+                        .size(11.5)
+                        .color(MUTED),
+                    );
+                } else {
+                    let blocks = ctx.state.monitor.blocks_series();
+                    let published = ctx.state.monitor.published_series();
+                    let gaps = ctx.state.monitor.gap_series();
+                    let iso_err = ctx.state.monitor.iso_error_series();
+                    two_columns(
+                        ui,
+                        320.0,
+                        |ui| {
+                            spark_metric(ui, l, l.pick("Блоки в секунду", "Blocks per second"), l.pick("Скорость приёма блоков данных от приёмника", "Rate of data blocks received from the receiver"), &blocks, ACCENT, l.pick("бл/с", "blocks/s"));
+                            ui.add_space(8.0);
+                            spark_metric(ui, l, l.pick("Опубликовано в секунду", "Published per second"), l.pick("Скорость выдачи блоков приложению-потребителю", "Rate of blocks delivered to the consuming application"), &published, SUCCESS, l.pick("бл/с", "blocks/s"));
+                        },
+                        |ui| {
+                            spark_metric(ui, l, l.pick("Разрывы за снимок", "Gaps per snapshot"), l.pick("Прирост пропусков нумерации блоков между снимками", "Increase in block-numbering gaps between snapshots"), &gaps, WARNING, l.pick("шт/снимок", "per snapshot"));
+                            ui.add_space(8.0);
+                            spark_metric(ui, l, l.pick("Ошибки ISO за снимок", "ISO errors per snapshot"), l.pick("Прирост ошибок изохронных USB-пакетов между снимками", "Increase in isochronous USB packet errors between snapshots"), &iso_err, DANGER, l.pick("шт/снимок", "per snapshot"));
+                        },
+                    );
+                }
+            });
+            ui.add_space(12.0);
+
             card(ui, |ui| {
                 card_header(
                     ui,
-                    l.pick("Состояние железа", "Hardware status"),
+                    l.pick("Ресурсы и USB", "Host resources & USB"),
                     Some(l.pick(
                         "Загрузка процессора и памяти хоста, состояние USB-тракта RSP1",
                         "Host CPU and memory load, RSP1 USB link state",
@@ -394,7 +513,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                                 );
                             }
                             ui.add_space(2.0);
-                            hint_text(ui, cpu_tip);
                         });
                     },
                     |ui| {
@@ -450,7 +568,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                                 );
                             }
                             ui.add_space(2.0);
-                            hint_text(ui, mem_tip);
                         });
                     },
                     |ui| {
@@ -526,7 +643,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                                 );
                             }
                             ui.add_space(2.0);
-                            hint_text(ui, usb_tip);
                         });
                     },
                 );
@@ -650,7 +766,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                 ui.separator();
                 ui.add_space(6.0);
                 let fw = ((ui.available_width() - 32.0) / 3.0).clamp(150.0, 260.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,
@@ -715,8 +831,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         fw,
                         l.pick("TTL, мс", "TTL, ms"),
                         l.pick(
-                            "Через сколько миллисекунд аренда истечёт автоматически (0 — без ограничения, если разрешено)",
-                            "Milliseconds until the lease expires automatically (0 — no limit if allowed)",
+                            "Время до автоматического окончания аренды. 0 — по умолчанию (60 с)",
+                            "Time until automatic expiry. 0 uses the default (60 s)",
                         ),
                         |ui| {
                             ui.add_sized(
@@ -805,7 +921,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         .color(SUCCESS),
                     );
                 }
-                if slot_busy {
+                if slot_busy && ctx.state.hw.lease_id.is_none() {
                     ui.add_space(8.0);
                     warning_banner(
                         ui,
@@ -819,8 +935,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     warning_banner(
                         ui,
                         l.pick(
-                            "Аренда доступна при уровне L3 (локальный пользователь получает его автоматически)",
-                            "Lease requires L3 (the local user receives it automatically)",
+                            "Для аренды требуется L3. Перезапустите панель от имени администратора.",
+                            "Lease requires L3. Restart the panel as administrator.",
                         ),
                     );
                 }
@@ -1190,56 +1306,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         );
                 },
             );
-            ui.add_space(12.0);
-
-            card(ui, |ui| {
-                let points = ctx.state.monitor.history.len();
-                card_header(
-                    ui,
-                    l.pick("Динамика потока", "Stream dynamics"),
-                    Some(l.pick(
-                        "История показателей по снимкам (обновление ~1 с, окно ~120 с)",
-                        "Metric history from snapshots (≈1 s refresh, ≈120 s window)",
-                    )),
-                    |ui| {
-                        badge(
-                            ui,
-                            &l.fmt(|| format!("точек {points}"), || format!("points {points}")),
-                            TEXT,
-                            SURFACE_2,
-                        );
-                    },
-                );
-                if ctx.state.monitor.history.is_empty() {
-                    ui.label(
-                        RichText::new(l.pick(
-                            "История накапливается во время потока: запустите приём на странице «Приёмник» и подождите 2–3 секунды.",
-                            "History builds up while the stream is running: start reception on the Receiver page and wait 2–3 seconds.",
-                        ))
-                        .size(11.5)
-                        .color(MUTED),
-                    );
-                } else {
-                    let blocks = ctx.state.monitor.blocks_series();
-                    let published = ctx.state.monitor.published_series();
-                    let gaps = ctx.state.monitor.gap_series();
-                    let iso_err = ctx.state.monitor.iso_error_series();
-                    two_columns(
-                        ui,
-                        320.0,
-                        |ui| {
-                            spark_metric(ui, l, l.pick("Блоки в секунду", "Blocks per second"), l.pick("Скорость приёма блоков данных от приёмника", "Rate of data blocks received from the receiver"), &blocks, ACCENT, l.pick("бл/с", "blocks/s"));
-                            ui.add_space(8.0);
-                            spark_metric(ui, l, l.pick("Опубликовано в секунду", "Published per second"), l.pick("Скорость выдачи блоков приложению-потребителю", "Rate of blocks delivered to the consuming application"), &published, SUCCESS, l.pick("бл/с", "blocks/s"));
-                        },
-                        |ui| {
-                            spark_metric(ui, l, l.pick("Разрывы за снимок", "Gaps per snapshot"), l.pick("Прирост пропусков нумерации блоков между снимками", "Increase in block-numbering gaps between snapshots"), &gaps, WARNING, l.pick("шт/снимок", "per snapshot"));
-                            ui.add_space(8.0);
-                            spark_metric(ui, l, l.pick("Ошибки ISO за снимок", "ISO errors per snapshot"), l.pick("Прирост ошибок изохронных USB-пакетов между снимками", "Increase in isochronous USB packet errors between snapshots"), &iso_err, DANGER, l.pick("шт/снимок", "per snapshot"));
-                        },
-                    );
-                }
-            });
             ui.add_space(12.0);
 
             card(ui, |ui| {

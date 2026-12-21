@@ -76,9 +76,7 @@ impl ServiceMonitor for SystemMonitor {
                 (
                     Vec::new(),
                     Some(
-                        "Файловый лог службы не настроен. Задайте \
-                         HKLM\\SOFTWARE\\SdrplayServiceApi\\Log_File \
-                         (или SDRPLAY_LOG_FILE в окружении службы) и перезапустите службу."
+                        "Файловый журнал службы недоступен. Проверьте конфигурацию службы или выберите «Настроить журнал» с повышенными правами."
                             .to_string(),
                     ),
                 )
@@ -88,6 +86,7 @@ impl ServiceMonitor for SystemMonitor {
         let host = self.host.sample();
         ServiceSnapshot {
             status,
+            control_access: scm::query_control_access(),
             image,
             image_size,
             log_path,

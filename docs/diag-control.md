@@ -14,20 +14,20 @@ The Rust panel distinguishes Enhanced mode (successful handshake) and Compatibil
 
 ## Access model
 
-The current development service rejects remote named-pipe clients and permits authenticated local users to connect and obtain policy level L3 without elevation. Hardware access still follows feature, lease and unlock checks. This access policy is intended for a trusted development workstation. Configuration requests can direct the service to open a log file under its own account; local authorization for privileged file operations needs review before multi-user production deployment.
+Authenticated local clients receive L0 read-only access. Elevated administrators can obtain L3. Hardware operations also require a lease owned by the requesting connection and the current slot generation. Privileged file paths are limited to protected service data. See [the security review](ipc-security-review.md) for upgrade notes and residual legacy IPC exposure.
 
 ## Experimental RSP1 profile
 
-Set the profile before streaming using GetExperimental/SetExperimental. The capability bits `extended_experimental` and `extended_fs_over12` advertise support. The profile includes:
+Set the profile before streaming using GetExperimental/SetExperimental. The `extended_experimental` capability advertises profile support. The higher-rate capability `extended_fs_over12` is temporarily disabled following the [hardware review](experimental-hardware-review.md). The profile includes:
 
 | Parameter | Experimental capability |
 |---|---|
 | Bandwidth | 14 MHz |
-| Sample rate | Above 10 to 12.1 MS/s; up to 15.95 MS/s in bulk zero-IF |
+| Sample rate | Above 10 to 12.083904 MS/s; higher-rate laboratory path temporarily restricted |
 | Packet formats | 252, 336, 384, 504 complex/real variants |
 | DSP/bridge options | I/Q swap and decimator bypass |
 | Tuner options | IF/VCO low-power modes |
 
-The standard profile remains the default. The ceiling is an implementation limit; sustained rate, packet loss and useful RF bandwidth must be established by hardware tests. On one RSP1, an earlier 12 MS/s / 14 MHz bandwidth test recorded 481 blocks and 969,696 samples with 504 samples per packet. The higher ceiling and all format combinations have yet to receive equivalent coverage.
+The standard profile remains the default. One 12 MS/s / 14 MHz profile run produced 11.992 MS/s over eight seconds. A later test at 15.95 MS/s exposed a persistent rate-transition problem; the new service restricts rates above 12.083904 MS/s pending physical revalidation.
 
 See [the service panel](../tools/service-panel/README.md), [offline tests](../analysis/tests/README.md) and [validation](validation.md).

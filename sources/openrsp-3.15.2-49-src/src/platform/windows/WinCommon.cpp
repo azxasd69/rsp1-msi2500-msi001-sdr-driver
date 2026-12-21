@@ -18,6 +18,8 @@
 #include "platform/windows/WinCommon.h"
 
 #include <mutex>
+#include <aclapi.h>
+#include <sddl.h>
 
 namespace sdrplay {
 namespace platform {
@@ -78,6 +80,106 @@ SECURITY_ATTRIBUTES *nullDaclAttributes()
         sa.bInheritHandle = FALSE;
     });
     return ok ? &sa : nullptr;
+}
+
+namespace {
+
+bool trustedFileSid(PSID sid)
+{
+    return IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
+}
+
+// Reject reparse points, writable ACLs (including inheritance), untrusted owners
+// and multiply linked data files. An elevated actor is explicitly trusted.
+bool protectedHandle(HANDLE h, bool directory)
+{
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory ||
+        (!directory && info.nNumberOfLinks != 1)) return false;
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD result = GetSecurityInfo(h, SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr, &dacl, nullptr, &sd);
+    if (result != ERROR_SUCCESS) return false;
+    bool ok = owner && trustedFileSid(owner) && dacl;
+    constexpr DWORD writeRights = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA |
+        FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER |
+        GENERIC_ALL | GENERIC_WRITE;
+    for (DWORD i = 0; ok && i < dacl->AceCount; ++i) {
+        void *raw = nullptr;
+        if (!GetAce(dacl, i, &raw)) { ok = false; break; }
+        const auto *header = static_cast<const ACE_HEADER *>(raw);
+        // Keep the accepted ACL format explicit. Denials cannot grant writes.
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) { ok = false; break; }
+        const auto *ace = static_cast<const ACCESS_ALLOWED_ACE *>(raw);
+        if ((ace->Mask & writeRights) != 0 &&
+            !trustedFileSid(const_cast<DWORD *>(&ace->SidStart))) ok = false;
+    }
+    LocalFree(sd);
+    return ok;
+}
+
+bool ensureProtectedDirectory(const wchar_t *path, bool create)
+{
+    HANDLE h = CreateFileW(path, READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE && create && GetLastError() == ERROR_FILE_NOT_FOUND) {
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        // Protected DACL avoids inheriting create/write permissions from ProgramData.
+        constexpr auto sddl = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;AU)";
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr)) return false;
+        SECURITY_ATTRIBUTES sa{sizeof sa, sd, FALSE};
+        const BOOL made = CreateDirectoryW(path, &sa);
+        const DWORD error = GetLastError();
+        LocalFree(sd);
+        if (!made && error != ERROR_ALREADY_EXISTS) return false;
+        h = CreateFileW(path, READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    }
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const bool ok = protectedHandle(h, true);
+    CloseHandle(h);
+    return ok;
+}
+
+} // namespace
+
+bool protectedServiceDataPath(const std::wstring &path, bool logFile, bool createDirectories)
+{
+    // One fixed configuration file and regular .log files directly below logs.
+    // Avoid device namespace, alternate streams, relative names and remote targets.
+    constexpr auto root = L"C:\\ProgramData\\OpenRSP";
+    constexpr auto logs = L"C:\\ProgramData\\OpenRSP\\logs";
+    if (logFile) {
+        const std::wstring prefix = std::wstring(logs) + L"\\";
+        if (!path.starts_with(prefix)) return false;
+        const std::wstring name = path.substr(prefix.size());
+        if (name.size() <= 4 || !name.ends_with(L".log")) return false;
+        for (wchar_t ch : name.substr(0, name.size() - 4))
+            if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+                  (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_')) return false;
+        // Reserved DOS device names remain reserved even with .log extension.
+        const std::wstring stem = name.substr(0, name.size() - 4);
+        for (const wchar_t *reserved : {L"CON", L"PRN", L"AUX", L"NUL", L"COM1", L"COM2", L"COM3", L"COM4",
+                                        L"COM5", L"COM6", L"COM7", L"COM8", L"COM9", L"LPT1", L"LPT2", L"LPT3",
+                                        L"LPT4", L"LPT5", L"LPT6", L"LPT7", L"LPT8", L"LPT9"})
+            if (_wcsicmp(stem.c_str(), reserved) == 0) return false;
+    } else if (path != std::wstring(root) + L"\\notch.conf") {
+        return false;
+    }
+
+    if (!ensureProtectedDirectory(root, createDirectories)) return false;
+    if (logFile && !ensureProtectedDirectory(logs, createDirectories)) return false;
+    HANDLE h = CreateFileW(path.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    const bool ok = protectedHandle(h, false);
+    CloseHandle(h);
+    return ok;
 }
 
 bool querySemaphore(HANDLE h, long *current, long *maximum)

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string_view>
 
 namespace sdrplay {
 namespace service {
@@ -31,6 +32,19 @@ template <typename T> void putPod(std::vector<std::uint8_t> &v, const T &x)
 {
     v.resize(sizeof(T));
     std::memcpy(v.data(), &x, sizeof(T));
+}
+
+bool validLogPath(const diag_set_log_path_request_t &req)
+{
+    if ((req.flags & DIAG_LOG_PATH_DEFAULT) != 0) return req.path_len == 0;
+    constexpr std::string_view prefix = R"(C:\ProgramData\OpenRSP\logs\)";
+    if (req.path_len <= prefix.size() + 4 || req.path_len >= DIAG_LOG_PATH_MAX) return false;
+    const std::string_view path(req.path, req.path_len);
+    if (!path.starts_with(prefix) || !path.ends_with(".log")) return false;
+    for (unsigned char ch : path.substr(prefix.size(), path.size() - prefix.size() - 4))
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) return false;
+    return true;
 }
 
 bool isStateTopic(std::uint16_t topic)
@@ -119,6 +133,7 @@ void DiagService::connectionOpen(std::uint32_t connId, const AuthInfo &auth)
 
 void DiagService::connectionClosed(std::uint32_t connId)
 {
+    std::lock_guard<std::mutex> operation(operationMtx_);
     std::vector<std::uint32_t> subs;
     {
         std::lock_guard<std::mutex> lk(stateMtx_);
@@ -199,6 +214,7 @@ void DiagService::tickLoop()
     while (!stop_.load()) {
         platform::sleepMs(100);
         if (stop_.load()) break;
+        std::lock_guard<std::mutex> operation(operationMtx_);
         applyExpired(policy_.expire(PolicyEngine::nowMs()));
     }
 }
@@ -226,6 +242,12 @@ diag_status DiagService::checkLevel(std::uint32_t connId, std::uint8_t required)
     return DIAG_POLICY_DENIED;
 }
 
+diag_status DiagService::requireLease(std::uint32_t connId, std::uint16_t slot, std::uint32_t generation)
+{
+    if (slot >= DIAG_IPC_MAX_SLOTS || generation == 0) return DIAG_INVALID_REQUEST;
+    return policy_.leaseOwnedBy(connId, slot, generation, PolicyEngine::nowMs()) ? DIAG_OK : DIAG_NOT_OWNER;
+}
+
 diag_status DiagService::requireUnlock(std::uint32_t connId, std::uint16_t slot, std::uint32_t generation,
                                        std::uint64_t now)
 {
@@ -238,10 +260,13 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
                                        const std::uint8_t *payload, std::size_t payloadLen,
                                        std::vector<std::uint8_t> &response)
 {
+    std::lock_guard<std::mutex> operation(operationMtx_);
     response.clear();
     ConnState *c = findConn(connId);
     if (!c) return DIAG_INTERNAL_ERROR;
+    if ((c->auth.bits & DIAG_AUTH_AUTHENTICATED) == 0) return DIAG_POLICY_DENIED;
     if (hdr.proto_major != DIAG_IPC_VERSION_MAJOR) return DIAG_UNSUPPORTED_VERSION;
+    if (hdr.flags != 0 || hdr.reserved != 0 || hdr.status != 0 || hdr.request_id == 0) return DIAG_PROTOCOL_ERROR;
     if (payloadLen > DIAG_IPC_SERVER_MAX_PAYLOAD) return DIAG_LIMIT_EXCEEDED;
     if (!c->helloDone && hdr.opcode != DIAG_OP_HELLO) return DIAG_PROTOCOL_ERROR;
 
@@ -460,8 +485,10 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         if (payloadLen < sizeof(diag_config_apply_request_t)) return DIAG_INVALID_REQUEST;
         diag_config_apply_request_t req{};
         std::memcpy(&req, payload, sizeof(req));
+        // Reject oversized line counts before allocating or decoding the payload.
+        if (req.offsets_count > DIAG_IPC_MAX_NOTCH_LINES ||
+            req.rf_count > DIAG_IPC_MAX_NOTCH_LINES - req.offsets_count) return DIAG_LIMIT_EXCEEDED;
         const std::size_t count = static_cast<std::size_t>(req.offsets_count) + req.rf_count;
-        if (count > DIAG_IPC_MAX_NOTCH_LINES) return DIAG_LIMIT_EXCEEDED;
         if (payloadLen != sizeof(req) + count * sizeof(double)) return DIAG_INVALID_REQUEST;
         const diag_status lv = checkLevel(connId, 1);
         if (lv != DIAG_OK) {
@@ -499,7 +526,7 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         diag_set_log_path_request_t req{};
         std::memcpy(&req, payload, sizeof(req));
         if (req.path_len > DIAG_LOG_PATH_MAX - 1) return DIAG_LIMIT_EXCEEDED;
-        if ((req.flags & ~DIAG_LOG_PATH_DEFAULT) != 0) return DIAG_INVALID_REQUEST;
+        if ((req.flags & ~DIAG_LOG_PATH_DEFAULT) != 0 || !validLogPath(req)) return DIAG_INVALID_REQUEST;
         if ((req.flags & DIAG_LOG_PATH_DEFAULT) == 0 && req.path_len > 0 &&
             std::memchr(req.path, '\0', req.path_len) != nullptr)
             return DIAG_INVALID_REQUEST;
@@ -530,6 +557,7 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
             audit(connId, hdr.opcode, lv, req.slot_id, "lease acquire denied");
             return lv;
         }
+        if (req.slot_id >= DIAG_IPC_MAX_SLOTS || req.generation == 0) return DIAG_INVALID_REQUEST;
         const std::uint64_t now = PolicyEngine::nowMs();
         std::uint32_t activeId = 0;
         if (policy_.leaseActiveForSlot(req.slot_id, now, activeId)) return DIAG_BUSY;
@@ -576,6 +604,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         if (!readPod(payload, payloadLen, req)) return DIAG_INVALID_REQUEST;
         const diag_status lv = checkLevel(connId, 3);
         if (lv != DIAG_OK) return lv;
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         diag_fwdiag_log_t out{};
         const diag_status st = host_.diagFwLogGet(req, out);
         if (st == DIAG_OK) putPod(response, out);
@@ -587,6 +617,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         if (!readPod(payload, payloadLen, req)) return DIAG_INVALID_REQUEST;
         const diag_status lv = checkLevel(connId, 3);
         if (lv != DIAG_OK) return lv;
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         const diag_status st = host_.diagFwLogClear(req);
         audit(connId, hdr.opcode, st, req.slot_id, "fwdiag log clear");
         return st;
@@ -596,6 +628,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         if (!readPod(payload, payloadLen, req)) return DIAG_INVALID_REQUEST;
         const diag_status lv = checkLevel(connId, 3);
         if (lv != DIAG_OK) return lv;
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         diag_fwdiag_selftest_response_t out{};
         const diag_status st = host_.diagFwSelfTest(req, out);
         if (st == DIAG_OK) putPod(response, out);
@@ -610,6 +644,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
             audit(connId, hdr.opcode, lv, req.slot_id, "fwdiag unlock denied");
             return lv;
         }
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         const diag_status st = host_.diagFwUnlock(req);
         if (st != DIAG_OK) {
             audit(connId, hdr.opcode, st, req.slot_id, "fwdiag unlock failed");
@@ -633,6 +669,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         if (lv != DIAG_OK) return lv;
         PolicyEngine::UnlockSession sess;
         if (!policy_.removeUnlock(req.unlock_id, connId, sess)) return DIAG_NOT_FOUND;
+        const diag_status lease = requireLease(connId, sess.slot, sess.generation);
+        if (lease != DIAG_OK) return lease;
         diag_slot_request_t sreq{};
         sreq.slot_id = sess.slot;
         sreq.generation = sess.generation;
@@ -649,6 +687,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
             audit(connId, hdr.opcode, lv, req.slot_id, "wreg denied");
             return lv;
         }
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         diag_wreg_response_t out{};
         const diag_status st = host_.diagWreg(req, out);
         if (st == DIAG_OK) putPod(response, out);
@@ -660,6 +700,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         if (!readPod(payload, payloadLen, req)) return DIAG_INVALID_REQUEST;
         const diag_status lv = checkLevel(connId, 3);
         if (lv != DIAG_OK) return lv;
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         diag_rdreg_response_t out{};
         const diag_status st = host_.diagRdreg(req, out);
         if (st == DIAG_OK) putPod(response, out);
@@ -674,6 +716,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
             audit(connId, hdr.opcode, lv, req.slot_id, "batch wreg denied");
             return lv;
         }
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         if (req.count == 0 || req.count > DIAG_IPC_MAX_BATCH) return DIAG_INVALID_REQUEST;
         const diag_status ul = requireUnlock(connId, req.slot_id, req.generation, PolicyEngine::nowMs());
         if (ul != DIAG_OK) {
@@ -691,6 +735,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         if (!readPod(payload, payloadLen, req)) return DIAG_INVALID_REQUEST;
         const diag_status lv = checkLevel(connId, 3);
         if (lv != DIAG_OK) return lv;
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         const diag_status st = host_.diagSpiTuner(req);
         audit(connId, hdr.opcode, st, req.slot_id, "spi tuner");
         return st;
@@ -700,7 +746,10 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         if (!readPod(payload, payloadLen, req)) return DIAG_INVALID_REQUEST;
         const diag_status lv = checkLevel(connId, 3);
         if (lv != DIAG_OK) return lv;
-        if (req.len == 0 || req.len > DIAG_IPC_MAX_EEPROM) return DIAG_LIMIT_EXCEEDED;
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
+        if (req.len == 0 || req.len > DIAG_IPC_MAX_EEPROM ||
+            static_cast<std::uint32_t>(req.addr) + req.len > 0x10000u) return DIAG_LIMIT_EXCEEDED;
         diag_eeprom_read_response_t out{};
         const diag_status st = host_.diagEepromRead(req, out);
         if (st == DIAG_OK) putPod(response, out);
@@ -715,8 +764,11 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
             audit(connId, hdr.opcode, lv, req.slot_id, "eeprom write denied");
             return lv;
         }
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         if (req.confirm != 1) return DIAG_INVALID_REQUEST;
-        if (req.len == 0 || req.len > DIAG_IPC_MAX_EEPROM) return DIAG_LIMIT_EXCEEDED;
+        if (req.len == 0 || req.len > DIAG_IPC_MAX_EEPROM ||
+            static_cast<std::uint32_t>(req.addr) + req.len > 0x10000u) return DIAG_LIMIT_EXCEEDED;
         const diag_status ul = requireUnlock(connId, req.slot_id, req.generation, PolicyEngine::nowMs());
         if (ul != DIAG_OK) {
             audit(connId, hdr.opcode, ul, req.slot_id, "eeprom write unlock required");
@@ -734,6 +786,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
             audit(connId, hdr.opcode, lv, req.slot_id, "reboot denied");
             return lv;
         }
+        const diag_status lease = requireLease(connId, req.slot_id, req.generation);
+        if (lease != DIAG_OK) return lease;
         if (req.confirm != 1) return DIAG_INVALID_REQUEST;
         const diag_status ul = requireUnlock(connId, req.slot_id, req.generation, PolicyEngine::nowMs());
         if (ul != DIAG_OK) {
@@ -768,6 +822,7 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
             audit(connId, hdr.opcode, lv, req.slot_id, "experimental set denied");
             return lv;
         }
+        if (req.generation == 0) return DIAG_INVALID_REQUEST;
         const diag_status st = host_.diagSetExperimental(req);
         audit(connId, hdr.opcode, st, req.slot_id, "experimental set");
         return st;

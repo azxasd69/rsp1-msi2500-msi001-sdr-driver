@@ -44,8 +44,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                 ui,
                 l.pick("Оборудование (для опытных)", "Hardware (advanced)"),
                 l.pick(
-                    "Прямое управление приёмником: аренда слота, прошивка, регистры, EEPROM и перезагрузка. Доступно без повышения прав",
-                    "Direct device control: slot lease, firmware, registers, EEPROM and reboot. Available without elevation",
+                    "Прямое управление приёмником: аренда слота, прошивка, регистры, EEPROM и перезагрузка. Требуются права администратора",
+                    "Direct device control: slot lease, firmware, registers, EEPROM and reboot. Administrator rights required",
                 ),
                 |ui| {
                     if btn_secondary(
@@ -88,7 +88,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         .color(MUTED),
                     );
                     if let Some(r) = &diag.reason {
-                        ui.label(RichText::new(r).size(11.5).color(MUTED))
+                        ui.label(RichText::new(i18n::localize_message(l, r)).size(11.5).color(MUTED))
                             .on_hover_text(l.pick(
                                 "Причина недоступности канала диагностики или уровня L3",
                                 "Why the diagnostics channel or L3 access is unavailable",
@@ -104,13 +104,13 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         &l.fmt(
                             || {
                                 format!(
-                                    "Недостаточно прав: уровень {} (нужен L3). Локальный пользователь получает L3 автоматически.",
+                                    "Недостаточно прав: уровень {} (нужен L3). Перезапустите панель от имени администратора.",
                                     diag.capabilities.policy_level
                                 )
                             },
                             || {
                                 format!(
-                                    "Insufficient rights: level {} (L3 required). The local user receives L3 automatically.",
+                                    "Insufficient rights: level {} (L3 required). Restart the panel as administrator.",
                                     diag.capabilities.policy_level
                                 )
                             },
@@ -146,7 +146,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     .find(|s| s.slot_id == ctx.state.hw.slot_id);
                 let slot_busy = lease_slot.is_some_and(|s| !s.lease_available());
                 let fw = ((ui.available_width() - 32.0) / 3.0).clamp(150.0, 280.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,
@@ -211,8 +211,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         fw,
                         l.pick("Время аренды, мс", "Lease time, ms"),
                         l.pick(
-                            "Через сколько миллисекунд аренда истечёт автоматически (0 — без ограничения, если разрешено)",
-                            "Milliseconds until the lease expires automatically (0 — no limit if allowed)",
+                            "Время до автоматического окончания аренды. 0 — по умолчанию (60 с)",
+                            "Time until automatic expiry. 0 uses the default (60 s)",
                         ),
                         |ui| {
                             ui.add_sized(
@@ -300,7 +300,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Active diagnostic slot lease and its remaining TTL",
                     ));
                 }
-                if slot_busy {
+                if slot_busy && ctx.state.hw.lease_id.is_none() {
                     ui.add_space(8.0);
                     warning_banner(
                         ui,
@@ -342,7 +342,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                 ui.horizontal_wrapped(|ui| {
                     let mut bw14 = (cfg & EXP_BW14) != 0;
                     if ui
-                        .checkbox(&mut bw14, l.pick("14 МГц", "14 MHz"))
+                        .checkbox(&mut bw14, l.pick("Полоса 14 МГц", "14 MHz bandwidth"))
                         .on_hover_text(l.pick(
                             "Полоса 14 МГц: bw=8 МГц + reg13 bit0",
                             "14 MHz bandwidth: bw=8 MHz + reg13 bit0",
@@ -354,11 +354,12 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     }
                     let mut fs_over10 = (cfg & EXP_FS_OVER10) != 0;
                     if ui
-                        .checkbox(&mut fs_over10, l.pick("fs > 10 МГц", "fs > 10 MHz"))
-                        .on_hover_text(l.pick(
-                            "Разрешить fs выше 10 МГц (до 12.1 МГц)",
-                            "Allow fs above 10 MHz (up to 12.1 MHz)",
-                        ))
+                        .checkbox(&mut fs_over10, l.pick("Частота > 10 Мвыб/с", "Rate > 10 MS/s"))
+                        .on_hover_text(if caps.service_supported(panel_domain::capabilities::service_cap::EXTENDED_FS_OVER12) {
+                            l.pick("Старая служба допускает 15,95 Мвыб/с, но этот режим может нарушить последующие скорости. В новой службе предел снижен.", "An older service allows 15.95 MS/s but that mode may corrupt later rates. The new service has a lower limit.")
+                        } else {
+                            l.pick("Разрешить частоту дискретизации выше 10 Мвыб/с, до 12,084 Мвыб/с.", "Allow sample rates above 10 MS/s, up to 12.084 MS/s.")
+                        })
                         .changed()
                     {
                         if fs_over10 { cfg |= EXP_FS_OVER10; } else { cfg &= !EXP_FS_OVER10; }
@@ -366,7 +367,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     }
                     let mut swap_iq = (cfg & EXP_SWAP_IQ) != 0;
                     if ui
-                        .checkbox(&mut swap_iq, l.pick("Swap I/Q", "Swap I/Q"))
+                        .checkbox(&mut swap_iq, l.pick("Перестановка I/Q", "Swap I/Q"))
                         .on_hover_text(l.pick("reg7 bit9", "reg7 bit9"))
                         .changed()
                     {
@@ -392,7 +393,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         changed = true;
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     let fw = ((ui.available_width() - 16.0) / 2.0).clamp(180.0, 320.0);
                     field_w(
@@ -466,7 +467,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_warning(
                         ui,
                         l.pick("Применить профиль", "Apply profile"),
-                        !busy,
+                        !busy && !ctx.state.monitor.data.as_ref().is_some_and(|d| d.slots.iter().any(|slot| slot.slot_id == ctx.state.hw.slot_id && slot.stream_state)),
                         l.pick(
                             "Записать профиль в CmdMap слота; перед запуском L2-потока остановите его",
                             "Write the profile into the slot CmdMap; stop the L2 stream before applying",
@@ -495,7 +496,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     )),
                 );
                 let fw = ((ui.available_width() - 32.0) / 3.0).clamp(150.0, 280.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,
@@ -707,7 +708,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Write a 32-bit RSP register through the diagnostics channel",
                     ),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,
@@ -804,7 +805,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Read a 32-bit RSP register through the diagnostics channel",
                     ),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,
@@ -878,7 +879,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Multiple register = value pairs in one firmware call",
                     ),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,
@@ -934,7 +935,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Send a word directly to the MSi001 tuner over SPI through the firmware",
                     ),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,
@@ -1013,7 +1014,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Read an EEPROM block by address",
                     ),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,
@@ -1107,7 +1108,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Write bytes to EEPROM; confirmation and firmware support are required",
                     ),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     field_w(
                         ui,

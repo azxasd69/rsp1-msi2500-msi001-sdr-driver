@@ -47,6 +47,11 @@ std::string objectName(const std::string &name);
 // objects, like the Linux mode 0666), bInheritHandle FALSE. Process-lifetime storage.
 SECURITY_ATTRIBUTES *nullDaclAttributes();
 
+// Only app-owned files under the protected ProgramData/OpenRSP directory
+// may be modified by the privileged service. Existing insecure directories
+// and files are rejected; a missing directory is created with explicit ACL.
+bool protectedServiceDataPath(const std::wstring &path, bool logFile, bool createDirectories);
+
 // NtQuerySemaphore (ntdll, SemaphoreBasicInformation). False if unavailable or it failed.
 bool querySemaphore(HANDLE h, long *current, long *maximum);
 // NtQuerySection (ntdll, SectionBasicInformation): the section's exact size. False if unknown.

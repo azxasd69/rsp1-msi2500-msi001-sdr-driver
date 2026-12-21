@@ -87,20 +87,6 @@ std::string resolveFileLogPath()
     return v.empty() ? kDefaultServiceLogPath : v;
 }
 
-void ensureLogDirectory(const std::wstring &filePath)
-{
-    std::wstring accum;
-    const std::size_t lastSlash = filePath.find_last_of(L'\\');
-    if (lastSlash == std::wstring::npos) return;
-    std::size_t pos = 0;
-    while (pos <= lastSlash) {
-        const std::size_t next = filePath.find(L'\\', pos);
-        if (next == std::wstring::npos || next > lastSlash) break;
-        accum += filePath.substr(pos, next - pos + 1);
-        CreateDirectoryW(accum.c_str(), nullptr);
-        pos = next + 1;
-    }
-}
 
 bool ensureRegistryLogFile(const std::wstring &path)
 {
@@ -122,13 +108,11 @@ public:
         if (path.empty()) return;
         std::wstring wpath = utf8ToWide(path.c_str());
         if (wpath.empty()) return;
-        ensureLogDirectory(wpath);
-        f_ = _wfopen(wpath.c_str(), L"a");
+        if (win::protectedServiceDataPath(wpath, true, true)) f_ = _wfopen(wpath.c_str(), L"a");
         if (!f_) {
             const std::wstring wdefault = utf8ToWide(kDefaultServiceLogPath);
             if (wpath != wdefault) {
-                ensureLogDirectory(wdefault);
-                f_ = _wfopen(wdefault.c_str(), L"a");
+                if (win::protectedServiceDataPath(wdefault, true, true)) f_ = _wfopen(wdefault.c_str(), L"a");
                 if (f_) wpath = wdefault;
             }
         }
@@ -149,7 +133,11 @@ public:
             err = "invalid log path";
             return false;
         }
-        ensureLogDirectory(wpath);
+        std::lock_guard<std::mutex> lk(m_);
+        if (!win::protectedServiceDataPath(wpath, true, true)) {
+            err = "log path must be a regular file in protected OpenRSP logs directory";
+            return false;
+        }
         std::FILE *nf = _wfopen(wpath.c_str(), L"a");
         if (!nf) {
             err = "cannot open log file: " + path;
@@ -160,7 +148,6 @@ public:
             err = "cannot update registry log path";
             return false;
         }
-        std::lock_guard<std::mutex> lk(m_);
         if (f_) std::fclose(f_);
         f_ = nf;
         return true;

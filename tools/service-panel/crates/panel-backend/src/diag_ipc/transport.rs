@@ -11,14 +11,16 @@ mod imp {
     use super::*;
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
-        ERROR_MORE_DATA, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE,
-        INVALID_HANDLE_VALUE,
+        ERROR_MORE_DATA, ERROR_PIPE_BUSY, HANDLE, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING,
+        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::Pipes::{
-        PeekNamedPipe, SetNamedPipeHandleState, WaitNamedPipeW, PIPE_READMODE_MESSAGE,
+        GetNamedPipeServerProcessId, PeekNamedPipe, SetNamedPipeHandleState, WaitNamedPipeW,
+        PIPE_READMODE_MESSAGE,
     };
 
     pub struct PipeTransport {
@@ -37,15 +39,30 @@ mod imp {
                 let h = unsafe {
                     CreateFileW(
                         wide.as_ptr(),
-                        GENERIC_READ | GENERIC_WRITE,
+                        FILE_READ_DATA
+                            | FILE_WRITE_DATA
+                            | FILE_READ_ATTRIBUTES
+                            | FILE_WRITE_ATTRIBUTES
+                            | SYNCHRONIZE,
                         0,
                         std::ptr::null(),
                         OPEN_EXISTING,
-                        FILE_ATTRIBUTE_NORMAL,
+                        FILE_ATTRIBUTE_NORMAL | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                         std::ptr::null_mut(),
                     )
                 };
                 if h != INVALID_HANDLE_VALUE && !h.is_null() {
+                    if pipe_name == super::super::wire::PIPE_NAME {
+                        let mut server_pid = 0;
+                        let ok = unsafe { GetNamedPipeServerProcessId(h, &mut server_pid) };
+                        let service_pid = crate::scm::query_status().ok().map(|status| status.pid);
+                        if ok == 0 || server_pid == 0 || service_pid != Some(server_pid) {
+                            unsafe { CloseHandle(h) };
+                            return Err(DiagError::Unavailable(
+                                "Диагностический канал не принадлежит установленной службе".into(),
+                            ));
+                        }
+                    }
                     let mode = PIPE_READMODE_MESSAGE;
                     let ok = unsafe {
                         SetNamedPipeHandleState(h, &mode, std::ptr::null(), std::ptr::null())

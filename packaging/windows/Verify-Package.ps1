@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1')
 
 # Verify the extracted package without touching Windows services or drivers.
 $root = [IO.Path]::GetFullPath($PSScriptRoot)
@@ -18,7 +19,8 @@ foreach ($line in Get-Content -LiteralPath $manifest) {
     $seen[$relative] = $true
     Write-Output "OK  $relative"
 }
-if (-not $seen.ContainsKey('PACKAGE.json') -or -not $seen.ContainsKey('payload/sdrplay_apiService.exe')) {
+if (-not $seen.ContainsKey('PACKAGE.json') -or -not $seen.ContainsKey('payload/sdrplay_apiService.exe') -or
+    -not $seen.ContainsKey('payload/Panel/rsp-service-panel.exe') -or -not $seen.ContainsKey('payload/Panel/LICENSES/DEPENDENCIES.txt')) {
     throw 'Incomplete package manifest.'
 }
 $payload = Join-Path $root 'payload'

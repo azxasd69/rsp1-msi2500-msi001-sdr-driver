@@ -64,10 +64,6 @@ impl PanelApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::configure_style(&cc.egui_ctx);
         let saved = panel_backend::settings::load();
-        // Автонастройка файлового лога службы: если `Log_File` не задан, пробуем
-        // записать путь по умолчанию (нужны права администратора; иначе это сделает
-        // служба при старте).
-        let _ = panel_backend::scm::ensure_log_file_path();
         let language = Language::parse(&saved.language);
         cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Title(
             language.window_title().to_string(),
@@ -173,6 +169,8 @@ impl PanelApp {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let prev_tab = self.tab;
         let l = self.language;
+        let compact = ui.available_height() < 610.0;
+        let subtitle = |ru, en| if compact { "" } else { l.pick(ru, en) };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             brand_mark(ui);
@@ -186,14 +184,14 @@ impl PanelApp {
                 );
             });
         });
-        ui.add_space(16.0);
+        ui.add_space(if compact { 4.0 } else { 16.0 });
         ui.add(egui::Separator::default().spacing(4.0));
-        ui.add_space(10.0);
+        ui.add_space(if compact { 2.0 } else { 10.0 });
 
         // Ручная раскладка сайдбара: навигация в фиксированной области сверху (со скроллом),
         // нижний док — в отдельной области снизу; перекрытие невозможно при любой высоте окна.
         let area = ui.available_rect_before_wrap();
-        let footer_h = 196.0_f32.min(area.height());
+        let footer_h = (if compact { 112.0_f32 } else { 196.0_f32 }).min(area.height());
         let footer_rect = egui::Rect::from_min_max(
             egui::pos2(area.left(), area.bottom() - footer_h),
             area.right_bottom(),
@@ -219,7 +217,7 @@ impl PanelApp {
                         if nav_item(
                             ui,
                             l.pick("Служба", "Service"),
-                            l.pick("состояние и журнал службы", "service status and log"),
+                            subtitle("состояние и журнал службы", "service status and log"),
                             self.tab == Tab::Service,
                         ) {
                             self.tab = Tab::Service;
@@ -227,7 +225,7 @@ impl PanelApp {
                         if nav_item(
                             ui,
                             l.pick("Приёмник", "Receiver"),
-                            l.pick(
+                            subtitle(
                                 "выбор RSP1 и запуск приёма",
                                 "select RSP1 and start reception",
                             ),
@@ -238,7 +236,7 @@ impl PanelApp {
                         if nav_item(
                             ui,
                             l.pick("Мониторинг", "Monitoring"),
-                            l.pick(
+                            subtitle(
                                 "показатели потока и диагностика",
                                 "stream metrics and diagnostics",
                             ),
@@ -249,7 +247,7 @@ impl PanelApp {
                         if nav_item(
                             ui,
                             l.pick("Журнал", "Log"),
-                            l.pick("сообщения службы и поиск", "service messages and search"),
+                            subtitle("сообщения службы и поиск", "service messages and search"),
                             self.tab == Tab::Logs,
                         ) {
                             self.tab = Tab::Logs;
@@ -257,7 +255,7 @@ impl PanelApp {
                         if nav_item(
                             ui,
                             l.pick("Настройки службы", "Service settings"),
-                            l.pick(
+                            subtitle(
                                 "notch.conf и уровень логирования",
                                 "notch.conf and log level",
                             ),
@@ -265,13 +263,15 @@ impl PanelApp {
                         ) {
                             self.tab = Tab::Config;
                         }
-                        ui.add_space(6.0);
-                        ui.add(egui::Separator::default().spacing(6.0));
-                        ui.add_space(4.0);
+                        if !compact {
+                            ui.add_space(6.0);
+                            ui.add(egui::Separator::default().spacing(6.0));
+                            ui.add_space(4.0);
+                        }
                         if nav_item_styled(
                             ui,
                             l.pick("Оборудование (L3)", "Hardware (L3)"),
-                            l.pick(
+                            subtitle(
                                 "прямой доступ к приёмнику (L3)",
                                 "direct device access (L3)",
                             ),
@@ -305,7 +305,7 @@ impl PanelApp {
                             .fill(CARD)
                             .stroke(Stroke::new(1.0, BORDER))
                             .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(12))
+                            .inner_margin(Margin::same(if compact { 8 } else { 12 }))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -321,6 +321,15 @@ impl PanelApp {
                                     },
                                     Err(_) => DANGER,
                                 };
+                                if compact {
+                                    let state = match &self.state.service.status {
+                                        Ok(s) => i18n::service_state_label(l, s.state_code).unwrap_or(s.state),
+                                        Err(_) => l.pick("ошибка SCM", "SCM error"),
+                                    };
+                                    dock_value_row(ui, l.pick("Служба", "Service"), state, service_color,
+                                        l.pick("Состояние SDRplayAPIService", "SDRplayAPIService status"));
+                                    ui.add_space(4.0);
+                                } else {
                                 ui.horizontal(|ui| {
                                     dot(ui, service_color);
                                     ui.label(
@@ -436,6 +445,7 @@ impl PanelApp {
                                 ui.add(egui::Separator::default().spacing(4.0));
                                 ui.add_space(10.0);
 
+                                }
                                 let zoom = self.zoom_percent;
                                 let zoom_tip = l.pick(
                                     "Масштаб интерфейса (80–150%). Сохраняется в настройках панели",
@@ -470,7 +480,7 @@ impl PanelApp {
                                     self.apply_zoom(&ctx);
                                 }
 
-                                ui.add_space(8.0);
+                                ui.add_space(if compact { 4.0 } else { 8.0 });
                                 let lang = self.language;
                                 let lang_tip = l.pick(
                                     "Язык интерфейса. Применяется сразу и сохраняется",
