@@ -26,7 +26,8 @@ Rsp1aDevice::Rsp1aDevice(const DeviceContext &ctx, std::uint8_t hwVer)
     ipc::CmdMap *m = ctx_.params;
     setProtocol(std::unique_ptr<rsp1a::Protocol>(new rsp1a::Protocol(hwVer_, m ? &m->devParams : nullptr,
                                                                      m ? &m->rxChannelA : nullptr,
-                                                                     m ? &m->internal.params : nullptr, io())));
+                                                                     m ? &m->internal.params : nullptr, io(),
+                                                                     m ? &m->reserved : nullptr)));
 }
 
 Rsp1aDevice::~Rsp1aDevice() = default;

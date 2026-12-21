@@ -320,7 +320,9 @@ int Enumerator::refreshDeviceList()
         for (int k = 0; k < n && !present; ++k)
             present = util::strCaseCmp(scan_[static_cast<std::size_t>(k)].serNo, s.rec.serNo) == 0;
         if (present) continue;
-        if (s.dev && onSlotRemoved_) onSlotRemoved_(i); // our addition: no leaked device object
+        // Also notify for a diagnostic-lease slot (handle open, dev null): the lease model
+        // holds ctx.usb and must be torn down before the handle is reset.
+        if ((s.dev || s.handle) && onSlotRemoved_) onSlotRemoved_(i);
         s.dev.reset();
         s.handle.reset();
         s.rec = DeviceRecord{};

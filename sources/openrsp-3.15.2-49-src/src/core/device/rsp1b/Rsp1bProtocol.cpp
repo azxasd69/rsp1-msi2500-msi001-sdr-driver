@@ -312,6 +312,7 @@ int Protocol::init()
         return sdrplay_api_OutOfRange;
     }
     fs_ = st;
+    if (devShared_) devShared_->samplesPerPkt = static_cast<unsigned int>(st.spp);
     rfToggle_ = rfPending_ = false;
     fsToggle_ = fsPending_ = false;
     grToggle_ = grPending_ = false;
@@ -523,10 +524,26 @@ void Protocol::release()
     if (state_ != kStateIdle) {
         uninitImpl(false); // locked Uninit
     }
+    if (diagPrepared_) {
+        (void)setRegister(kRegAdcPll, kAdcPllUninit);
+        (void)setRegister(kRegBridge5, kBridge5Closed);
+        diagPrepared_ = false;
+    }
     if (bridgeOpen_) {
         setInterface(0);
         bridgeOpen_ = false;
     }
+}
+
+int Protocol::diagPrepare()
+{
+    if (state_ != kStateIdle) return 1;
+    if (diagPrepared_) return 0;
+    if (setRegister(kRegBridgeGpio, 0x00EE80) != 0) return 1;
+    if (bridgeInit() != 0) return 1;
+    if (setRegister(kRegAdcPll, kAdcPllIdleRun) != 0) return 1;
+    diagPrepared_ = true;
+    return 0;
 }
 
 // ------------------------------------------------------------------ tuner helpers
@@ -1322,6 +1339,7 @@ int Protocol::update(int tuner, std::uint32_t reason, std::uint32_t ext1)
             stopStream();
             setRegister(kRegAdcPll, kAdcPllFsChange);
             fs_ = st;
+    if (devShared_) devShared_->samplesPerPkt = static_cast<unsigned int>(st.spp);
             setInterface(fs_.alt);
             configureDownConverter();
             fsUser_ = true; // fsChanged reported
@@ -1566,6 +1584,87 @@ int Protocol::update(int tuner, std::uint32_t reason, std::uint32_t ext1)
     dsp_.agcForced = true;
     dsp_.agcUserRequest = true;
     return 0;
+}
+
+// ------------------------------------------- Diag/Control IPC v2: raw access
+int Protocol::ctlData(std::uint8_t bmRT, std::uint8_t req, std::uint16_t wValue, std::uint16_t wIndex,
+                      const std::uint8_t *data, std::uint16_t len)
+{
+    if (!data || len == 0 || len > ControlTransfer{}.data.size()) return 1;
+    ControlTransfer t;
+    t.bmRequestType = bmRT;
+    t.bRequest = req;
+    t.wValue = wValue;
+    t.wIndex = wIndex;
+    t.wLength = len;
+    std::memcpy(t.data.data(), data, len);
+    const int r = io_.control(t);
+    return r == 0 ? 0 : 1;
+}
+
+int Protocol::diagWreg(std::uint8_t reg, std::uint8_t syncFlags, std::uint32_t value)
+{
+    // bits 7:5 of the register byte carry the sync-update flag; bits 4:0 the register number
+    const std::uint8_t regByte = static_cast<std::uint8_t>(((syncFlags & 7u) << 5) | (reg & 0x1Fu));
+    return setRegister(regByte, value);
+}
+
+int Protocol::diagRdreg(std::uint8_t reg, std::uint32_t &value)
+{
+    // RDREG (0x42): wIndex = byte offset in XDATA from 0xC000, reads 4 bytes
+    std::uint8_t b[4] = {0, 0, 0, 0};
+    if (ctl(0xC0, kReqReadReg, 0, static_cast<std::uint16_t>(reg), 4, b) != 0) return 1;
+    value = static_cast<std::uint32_t>(b[0]) | static_cast<std::uint32_t>(b[1]) << 8 |
+            static_cast<std::uint32_t>(b[2]) << 16 | static_cast<std::uint32_t>(b[3]) << 24;
+    return 0;
+}
+
+int Protocol::diagBatchWreg(const std::uint32_t *words, std::uint8_t count, std::uint8_t &applied,
+                            std::uint8_t &error)
+{
+    applied = 0;
+    error = 0;
+    if (!words || count == 0 || !fwDiag_.valid() || !fwDiag_.has(fwdiag::kFeatBatch)) return 1;
+    const fwdiag::Info &fi = fwDiag_.info();
+    const std::uint8_t maxCount = fi.batchMax > 7 ? 7 : fi.batchMax;
+    if (count > maxCount) return 1;
+    std::uint8_t buf[28] = {};
+    for (std::uint8_t i = 0; i < count; ++i) {
+        const std::uint32_t w = words[i];
+        buf[i * 4 + 0] = static_cast<std::uint8_t>(w & 0xFFu);
+        buf[i * 4 + 1] = static_cast<std::uint8_t>((w >> 8) & 0xFFu);
+        buf[i * 4 + 2] = static_cast<std::uint8_t>((w >> 16) & 0xFFu);
+        buf[i * 4 + 3] = static_cast<std::uint8_t>((w >> 24) & 0xFFu);
+    }
+    // 0x44 XDATA write requires the firmware unlock session; 0x51 executes the prepared words.
+    if (ctlData(0x40, kReqXdataWrite, fi.batchAddr, 0, buf, static_cast<std::uint16_t>(count * 4)) != 0) {
+        error = 1;
+        return 1;
+    }
+    if (ctl(0x40, kReqBatch, count, 0, 0, nullptr) != 0) {
+        error = 2;
+        return 1;
+    }
+    applied = count;
+    return 0;
+}
+
+int Protocol::diagEepromRead(std::uint16_t addr, std::uint8_t *buf, std::uint16_t len)
+{
+    if (!buf || len == 0 || len > 64) return 1;
+    return ctl(0xC0, kReqEepromRead, addr, 0, len, buf);
+}
+
+int Protocol::diagEepromWrite(std::uint16_t addr, const std::uint8_t *data, std::uint16_t len)
+{
+    if (!data || len == 0 || len > 64) return 1;
+    return ctlData(0x40, kReqEepromWrite, addr, 0, data, len);
+}
+
+int Protocol::diagRebootToLoader()
+{
+    // vendor 0x40, wValue = 0 (RAM select 0 = ROM loader); needs an active unlock session
+    return ctl(0x40, kReqRestartCpu, 0, 0, 0, nullptr);
 }
 
 } // namespace rsp1b

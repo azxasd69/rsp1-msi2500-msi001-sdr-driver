@@ -28,6 +28,8 @@
 
 #include "core/api/ApiTypes.h"
 #include "core/device/Models.h"
+#include "core/device/common/DeviceStats.h"
+#include "core/device/common/FwDiag.h"
 #include "core/ipc/Layouts.h"
 
 #include <atomic>
@@ -184,6 +186,10 @@ public:
     // service stop). Called with the API mutex held.
     virtual void releaseHardware() {}
 
+    // Prepare an idle device for the diagnostic lease (bridge open, idle clock).
+    // Symmetric cleanup is done by releaseHardware(). Returns 0 on success.
+    virtual int diagPrepare() { return 0; }
+
     // RSPduo master commands: cmd 10 SwapTuner (stores the tuner
     // and re-wires the channels) and cmd 11 ChangeSampleRate (stores fs). Other models
     // only store the value (the service always answers 0).
@@ -218,6 +224,95 @@ public:
 
     // Periodic stream counters for the service log (verbose). The default does nothing.
     virtual void dumpStats(log::Logger &) {}
+
+    // ---- Diag/Control IPC v2: read-only telemetry and L3 operations -------
+    // The defaults report "not supported" for models without the capability.
+    // Implementations hold the engine mutex; callers must not hold it.
+    virtual bool diagStats(common::DeviceStats &out) const
+    {
+        (void)out;
+        return false;
+    }
+    // FwDiag snapshot data. allowProbe = false never issues the probe USB request
+    // (read-only snapshots during an active stream); a failed probe is cached.
+    virtual bool diagFwInfo(fwdiag::Info &out, bool allowProbe = true)
+    {
+        (void)out;
+        (void)allowProbe;
+        return false;
+    }
+    virtual int diagFwStatus(fwdiag::Status &out)
+    {
+        (void)out;
+        return 1;
+    }
+    virtual int diagFwStats(fwdiag::Stats &out)
+    {
+        (void)out;
+        return 1;
+    }
+    virtual int diagFwLog(fwdiag::Log &out)
+    {
+        (void)out;
+        return 1;
+    }
+    virtual int diagFwLogClear() { return 1; }
+    virtual int diagFwSelfTest(std::uint8_t mask, std::uint8_t &pass, std::uint8_t &run)
+    {
+        (void)mask;
+        (void)pass;
+        (void)run;
+        return 1;
+    }
+    virtual int diagFwUnlock() { return 1; }
+    virtual int diagFwLock() { return 1; }
+    // Raw hardware access (L3): WREG/RDREG/SPI tuner/BATCH/EEPROM/reboot.
+    virtual int diagWreg(std::uint8_t reg, std::uint8_t syncFlags, std::uint32_t value, std::uint32_t *oldValue)
+    {
+        (void)reg;
+        (void)syncFlags;
+        (void)value;
+        if (oldValue) *oldValue = 0;
+        return 1;
+    }
+    virtual int diagRdreg(std::uint8_t reg, std::uint32_t &value)
+    {
+        (void)reg;
+        (void)value;
+        return 1;
+    }
+    virtual int diagBatchWreg(const std::uint32_t *words, std::uint8_t count, std::uint8_t &applied,
+                              std::uint8_t &error)
+    {
+        (void)words;
+        (void)count;
+        applied = 0;
+        error = 0;
+        return 1;
+    }
+    virtual int diagSpiTuner(std::uint32_t word, std::uint8_t syncFlags)
+    {
+        (void)word;
+        (void)syncFlags;
+        return 1;
+    }
+    virtual int diagEepromRead(std::uint16_t addr, std::uint8_t *buf, std::uint16_t len)
+    {
+        (void)addr;
+        (void)buf;
+        (void)len;
+        return 1;
+    }
+    virtual int diagEepromWrite(std::uint16_t addr, const std::uint8_t *data, std::uint16_t len)
+    {
+        (void)addr;
+        (void)data;
+        (void)len;
+        return 1;
+    }
+    virtual int diagRebootToLoader() { return 1; }
+    // Bytes currently available in the transport packet ring (for telemetry gauges); -1 if unknown.
+    virtual long diagTransportAvailable() const { return -1; }
 
     // Body of the device's stream thread (created with the device, idle until
     // Init, lives until the device object is destroyed): returns when `kill`

@@ -54,6 +54,7 @@
 #include "core/device/DefaultParams.h"
 #include "core/device/Device.h"
 #include "core/device/common/CommonRspProtocol.h"
+#include "core/device/common/DeviceStats.h"
 #include "core/device/rsp1b/Rsp1bProtocol.h"
 #include "core/dsp/DspCommon.h"
 #include "core/dsp/StreamProcessor.h"
@@ -117,7 +118,7 @@ public:
             }
         } else {
             r = usb_->controlTransfer(t.bmRequestType, t.bRequest, t.wValue, t.wIndex,
-                                      t.isIn() ? t.data.data() : nullptr, t.wLength, t.timeoutMs);
+                                      t.wLength ? t.data.data() : nullptr, t.wLength, t.timeoutMs);
             if (r == static_cast<int>(t.wLength)) {
                 lastErr_ = 0;
                 return 0;
@@ -144,23 +145,6 @@ protected:
 // uninitialised state".
 void logRecordDefault(log::Logger &L, const rsp1b::ErrorRecord &r, int tuner);
 
-struct DeviceStats {
-    std::uint64_t blocks = 0, published = 0, dropped = 0, readErrors = 0, discarded = 0;
-    std::uint64_t agcWrites = 0;
-    std::uint64_t headerOnly = 0;   // RSPduo Dual/Master iterations that only confirmed toggles
-    std::uint64_t hdrBlocks = 0;    // RSPdx: blocks processed while the DSP is in the HDR path
-    std::uint64_t hdrDspResets = 0; // RSPdx: HDR down-converter resets (HdrDspTracker)
-    std::uint64_t gapBlocks = 0, headerGaps = 0, lastGap = 0;
-    std::uint64_t gapSamples = 0, maxGapSamples = 0;
-    bool fwDiagValid = false;
-    std::uint16_t fwFeatures = 0, fwBcdDevice = 0;
-    std::uint8_t fwVariant = 0;
-    std::uint64_t fwPolls = 0, fwPollErrors = 0;
-    std::uint8_t fwLastError = 0, fwSpiTimeout = 0, fwEp0Stall = 0, fwUnknownReq = 0;
-    std::uint8_t fwEepromErr = 0, fwFlags = 0, fwEp1Txcsr = 0, fwEp1Underrun = 0;
-    std::uint8_t fwReset = 0, fwSuspend = 0, fwResume = 0;
-};
-
 template <class Derived, class Proto> class CommonRspDevice : public Device {
 public:
     using Stats = DeviceStats;
@@ -179,6 +163,15 @@ public:
                             sdrplay_api_ReasonForUpdateExtension1T ext1) override;
     sdrplay_api_ErrT internalUpdate(sdrplay_api_ReasonForInternalUpdateT reason) override;
     void releaseHardware() override;
+    int diagPrepare() override
+    {
+        std::lock_guard<std::mutex> l(eng_);
+        if constexpr (requires(Proto &p) { p.diagPrepare(); }) {
+            return proto_->diagPrepare();
+        } else {
+            return 0;
+        }
+    }
     void runStream(const std::atomic<bool> &kill) override
     {
         while (!kill) {
@@ -216,6 +209,187 @@ public:
               static_cast<unsigned long long>(s.discarded), static_cast<unsigned long long>(s.gapBlocks),
               static_cast<unsigned long long>(s.headerGaps), static_cast<unsigned long long>(s.lastGap),
               static_cast<unsigned long long>(s.gapSamples), static_cast<unsigned long long>(s.maxGapSamples));
+    }
+
+    bool diagStats(common::DeviceStats &out) const override
+    {
+        out = stats();
+        return true;
+    }
+    bool diagFwInfo(fwdiag::Info &out, bool allowProbe) override
+    {
+        if constexpr (requires(const Proto &p) { p.fwDiagValid(); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!diagEnsureFwDiagLocked(allowProbe)) return false;
+            out = proto_->fwInfo();
+            return true;
+        } else {
+            (void)out;
+            (void)allowProbe;
+            return false;
+        }
+    }
+    int diagFwStatus(fwdiag::Status &out) override
+    {
+        if constexpr (requires(Proto &p) { p.fwDiagStatus(out); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!diagEnsureFwDiagLocked()) return 1;
+            return proto_->fwDiagStatus(out);
+        } else {
+            (void)out;
+            return 1;
+        }
+    }
+    int diagFwStats(fwdiag::Stats &out) override
+    {
+        if constexpr (requires(Proto &p) { p.fwDiagRefresh(out); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!diagEnsureFwDiagLocked()) return 1;
+            return proto_->fwDiagRefresh(out);
+        } else {
+            (void)out;
+            return 1;
+        }
+    }
+    int diagFwLog(fwdiag::Log &out) override
+    {
+        if constexpr (requires(Proto &p) { p.fwDiagLog(out); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!diagEnsureFwDiagLocked()) return 1;
+            return proto_->fwDiagLog(out);
+        } else {
+            (void)out;
+            return 1;
+        }
+    }
+    int diagFwLogClear() override
+    {
+        if constexpr (requires(Proto &p) { p.fwDiagLogClear(); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!diagEnsureFwDiagLocked()) return 1;
+            return proto_->fwDiagLogClear();
+        } else {
+            return 1;
+        }
+    }
+    int diagFwSelfTest(std::uint8_t mask, std::uint8_t &pass, std::uint8_t &run) override
+    {
+        if constexpr (requires(Proto &p) { p.fwDiagSelfTest(mask, pass, run); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!diagEnsureFwDiagLocked()) return 1;
+            return proto_->fwDiagSelfTest(mask, pass, run);
+        } else {
+            (void)mask;
+            (void)pass;
+            (void)run;
+            return 1;
+        }
+    }
+    int diagFwUnlock() override
+    {
+        if constexpr (requires(Proto &p) { p.fwDiagUnlock(); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!diagEnsureFwDiagLocked()) return 1;
+            return proto_->fwDiagUnlock();
+        } else {
+            return 1;
+        }
+    }
+    int diagFwLock() override
+    {
+        if constexpr (requires(Proto &p) { p.fwDiagLock(); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!proto_->fwDiagValid()) return 0;
+            return proto_->fwDiagLock();
+        } else {
+            return 0;
+        }
+    }
+    int diagWreg(std::uint8_t reg, std::uint8_t syncFlags, std::uint32_t value, std::uint32_t *oldValue) override
+    {
+        if (oldValue) *oldValue = 0;
+        if constexpr (requires(Proto &p) { p.diagWreg(reg, syncFlags, value); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            return proto_->diagWreg(reg, syncFlags, value);
+        } else {
+            (void)reg;
+            (void)syncFlags;
+            (void)value;
+            return 1;
+        }
+    }
+    int diagRdreg(std::uint8_t reg, std::uint32_t &value) override
+    {
+        if constexpr (requires(Proto &p) { p.diagRdreg(reg, value); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            return proto_->diagRdreg(reg, value);
+        } else {
+            (void)reg;
+            return 1;
+        }
+    }
+    int diagBatchWreg(const std::uint32_t *words, std::uint8_t count, std::uint8_t &applied,
+                      std::uint8_t &error) override
+    {
+        if constexpr (requires(Proto &p) { p.diagBatchWreg(words, count, applied, error); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            if (!diagEnsureFwDiagLocked()) {
+                applied = 0;
+                error = 1;
+                return 1;
+            }
+            return proto_->diagBatchWreg(words, count, applied, error);
+        } else {
+            (void)words;
+            (void)count;
+            applied = 0;
+            error = 0;
+            return 1;
+        }
+    }
+    int diagSpiTuner(std::uint32_t word, std::uint8_t syncFlags) override
+    {
+        if constexpr (requires(Proto &p) { p.diagSpiTuner(word, syncFlags); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            return proto_->diagSpiTuner(word, syncFlags);
+        } else {
+            (void)word;
+            (void)syncFlags;
+            return 1;
+        }
+    }
+    int diagEepromRead(std::uint16_t addr, std::uint8_t *buf, std::uint16_t len) override
+    {
+        if constexpr (requires(Proto &p) { p.diagEepromRead(addr, buf, len); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            return proto_->diagEepromRead(addr, buf, len);
+        } else {
+            (void)addr;
+            (void)buf;
+            (void)len;
+            return 1;
+        }
+    }
+    int diagEepromWrite(std::uint16_t addr, const std::uint8_t *data, std::uint16_t len) override
+    {
+        if constexpr (requires(Proto &p) { p.diagEepromWrite(addr, data, len); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            return proto_->diagEepromWrite(addr, data, len);
+        } else {
+            (void)addr;
+            (void)data;
+            (void)len;
+            return 1;
+        }
+    }
+    int diagRebootToLoader() override
+    {
+        if constexpr (requires(Proto &p) { p.diagRebootToLoader(); }) {
+            std::lock_guard<std::mutex> l(eng_);
+            return proto_->diagRebootToLoader();
+        } else {
+            return 1;
+        }
     }
 
     bool pollDiag(std::uint64_t nowMs, bool withStatus = false) override
@@ -623,6 +797,21 @@ protected:
     bool streamsOther() const { return false; }
 
     // ---- shared machinery
+    // Probe the firmware diagnostic protocol once (engine mutex held). A failed probe is
+    // cached until the next Init (reset there) so snapshots never spam EP0 requests.
+    bool diagEnsureFwDiagLocked(bool allowProbe = true)
+    {
+        if constexpr (requires(Proto &p) { p.fwDiagProbe(); }) {
+            if (proto_->fwDiagValid()) return true;
+            if (!allowProbe || diagProbeTried_) return false;
+            diagProbeTried_ = true;
+            (void)proto_->fwDiagProbe();
+            return proto_->fwDiagValid();
+        } else {
+            (void)allowProbe;
+            return false;
+        }
+    }
     Snapshot latch() const
     {
         Snapshot s;
@@ -663,6 +852,7 @@ protected:
     // (the chunk count is reset at Init only).
     std::atomic<std::uint32_t> flushGen_{0};
     bool inUpdate_ = false;                           // engine mutex
+    bool diagProbeTried_ = false;                     // engine mutex: a failed FwDiag probe is cached until Init
     bool dspReady_ = false;                           // DSP configured for the current Init
     bool dspActive_ = false;                          // the DSP thread holds eng_
     Snapshot cur_;                                    // params latched by the current/last API call
@@ -826,6 +1016,7 @@ template <class D, class P> sdrplay_api_ErrT CommonRspDevice<D, P>::init()
         return sdrplay_api_AlreadyInitialised;
     }
     dspReady_ = false;
+    diagProbeTried_ = false; // Init re-probes the firmware diagnostic protocol
     cur_ = latch();
     apiLock_ = &l;
     const int rc = proto_->init();

@@ -66,8 +66,9 @@ struct AdcPll {
     std::uint32_t reg4 = 0;   // 20-bit FRAC
     std::uint32_t reg3 = 0;   // V<<14 | reCal<<12 | INT<<7 | ((D-2)/2)<<2 | 3
 };
-// OutOfRange: fsHz outside [2e6, 10e6] or INT outside 1..31.
-int adcPll(double fsHz, double ppm, int D, int V, std::uint8_t reCal, AdcPll &out);
+// OutOfRange: fsHz outside [2e6, 10e6] (or [2e6, 12.1e6] with allowOver10) or INT outside 1..31.
+int adcPll(double fsHz, double ppm, int D, int V, std::uint8_t reCal, AdcPll &out,
+           bool allowOver10 = false);
 
 // ---------------------------------------------------------------- tuner
 struct BandState {

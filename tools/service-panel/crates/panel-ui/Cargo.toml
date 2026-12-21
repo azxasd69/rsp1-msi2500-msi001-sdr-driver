@@ -1,0 +1,9 @@
+[package]
+name = "panel-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe.workspace = true
+panel-domain = { path = "../panel-domain" }

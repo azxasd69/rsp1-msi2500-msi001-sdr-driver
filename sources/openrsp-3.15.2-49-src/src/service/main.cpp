@@ -105,6 +105,7 @@ int main()
         service::ServiceConfig cfg;
         cfg.logSink = sink.get();
         cfg.usb = usb.get();
+        cfg.diagIpc = true;
         cfg.firmwareDir = firmwareDirectory();
         if (const char *v = std::getenv(service::kFirmwareSetEnv)) cfg.firmwareSelection = v;
         if (const char *v = std::getenv(service::kOwnFirmwareDirEnv)) cfg.ownFirmwareDir = v;
@@ -123,6 +124,7 @@ int main()
             const char *envPath = std::getenv(kNotchConfigEnv);
             if (envPath && *envPath) notchPath = envPath;
             else notchPath = defaultNotchConfigPath();
+            cfg.notchConfigPath = notchPath;
             std::ifstream notchFile(notchPath);
             dsp::NotchConfig ncfg;
             std::string nerr;

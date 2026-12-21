@@ -11,12 +11,19 @@ Built on [OpenRSP 3.15.2-49](https://openrsp.dev/), this independent fork improv
 
 [Download](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/latest) · [Quick start](#quick-start) · [Hardware support](#hardware-support) · [Benchmarks](#measured-results) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
+## Latest development update
+
+The current source branch includes a service diagnostics/control channel and a standalone Rust management panel, with updated experimental RSP1 profiles. These features are under active development. The downloadable v0.1.1 installers are based on the earlier release tag.
+
 ## Why use it?
 
 - **Observable USB streaming** — ISO and bulk modes, firmware counters, transfer status and sample-gap telemetry help locate stream discontinuities.
 - **Efficient DSP** — C++20 with runtime scalar, SSE2 and AVX2 implementations for both x64 and x86 Windows.
 - **Recoverable firmware operations** — bounded timeouts, EP0 recovery, validated requests and protected EEPROM writes in the 8051 firmware.
 - **Configurable spur suppression** — the default-enabled zero-IF notch bank contains 231 frequency entries, with an editable configuration and an off switch.
+- **Service management and diagnostics** — a local control protocol with live telemetry, log and configuration management, exclusive hardware leases and firmware diagnostics.
+- **RSP Service Panel** — a bilingual (English/Russian) Windows desktop application with device, service, monitoring, log, configuration and hardware views. See [the panel guide](tools/service-panel/README.md).
+- **Experimental RSP1 settings** — explicit profile selection enables additional sample rates, bandwidths and packet formats, including an experimental bulk zero-IF ceiling of 15.95 MS/s.
 - **Reproducible experiments** — source builds, offline tests, streaming benchmarks and native I/Q spectrum analysis tools are included.
 
 ## Hardware support
@@ -26,7 +33,7 @@ Built on [OpenRSP 3.15.2-49](https://openrsp.dev/), this independent fork improv
 | Receiver | RSP1-compatible hardware, MSi2500 + MSi001 (`1DF7:2500`) |
 | Software interface | SDRplay-compatible API 3.15, 24 DLL exports |
 | Operating system | Windows x64 and x86 builds verified from source |
-| Sample rates | 2, 6, 8 and 10 MS/s tested in DSP and receiver experiments |
+| Sample rates | 2, 6, 8 and 10 MS/s previously tested in DSP and receiver experiments. An experimental 12 MS/s / 14 MHz bandwidth stream was demonstrated on one RSP1; sustained operation above 10 MS/s is still under validation. |
 | Other RSP models and platforms | Upstream implementations included; extended hardware testing pending |
 
 ## How it works
@@ -45,7 +52,7 @@ The service owns the receiver and processes I/Q before delivering samples to the
 
 ## Quick start
 
-Download the Windows x64 or x86 Setup executable from the [latest release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/latest). Close SDR applications, unplug the receiver and run setup as administrator. The wizard installs the service, API libraries and firmware, offers optional WinUSB binding, and registers a Windows Apps entry for rollback. ZIP packages remain available for manual installation. See [installation and rollback](packaging/windows/INSTALL.md).
+Download the v0.1.1 Windows x64 or x86 Setup executable from the [latest release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/latest). Close SDR applications, unplug the receiver and run setup as administrator. The wizard installs the service, API libraries and firmware, offers optional WinUSB binding, and registers a Windows Apps entry for rollback. ZIP packages remain available for manual installation. See [installation and rollback](packaging/windows/INSTALL.md).
 
 Install PowerShell 7, CMake, Ninja, MinGW-w64 with POSIX threads, SDCC and binutils. Use matching x64 and i686 MinGW-w64 toolchains for both architectures.
 
@@ -86,6 +93,8 @@ These are observations from specific configurations and one physical RSP1-compat
 | Topic | Guide |
 |---|---|
 | Components and data flow | [Architecture](docs/architecture.md) |
+| Diagnostics protocol, experimental settings and access policy | [Diag/Control IPC](docs/diag-control.md) |
+| Windows desktop panel | [RSP Service Panel](tools/service-panel/README.md) |
 | Firmware build, diagnostics and registers | [Firmware](docs/firmware.md) |
 | USB streaming and stability | [Stability](docs/stability.md) |
 | Optimizations and spur suppression | [DSP](docs/dsp.md) |

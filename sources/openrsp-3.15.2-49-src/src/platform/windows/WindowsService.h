@@ -46,6 +46,10 @@ bool runningAsService();
 // start and uses it as the log level when > 0. Returns 0 when absent or <= 0.
 int readDebugOverride();
 
+// Default service file-log path (Windows). Mirrored by the GUI
+// (tools/service-panel DEFAULT_LOG_FILE_PATH) and by LogSinkWindows.cpp.
+constexpr const char kDefaultServiceLogPath[] = "C:\\ProgramData\\OpenRSP\\logs\\service.log";
+
 } // namespace windows
 } // namespace platform
 } // namespace sdrplay

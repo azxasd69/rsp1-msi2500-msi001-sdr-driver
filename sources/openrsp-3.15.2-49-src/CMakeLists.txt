@@ -131,11 +131,14 @@ set(SERVICE_LIB_SOURCES
   ${SRC}/service/Enumerator.cpp
   ${SRC}/service/Firmware.cpp
   ${SRC}/service/Heartbeat.cpp
+  ${SRC}/service/ServiceCoreDiag.cpp
   ${SRC}/service/ServiceDevice.cpp)
 # USB stream transport (src/service/stream): talks only to platform::UsbDevice, so it can be
 # unit-tested against a mock; libusb itself stays in sdrplay_platform_usb.
 file(GLOB SERVICE_STREAM_SOURCES CONFIGURE_DEPENDS ${SRC}/service/stream/*.cpp)
-add_library(sdrplay_core STATIC ${CORE_SOURCES} ${SERVICE_LIB_SOURCES} ${SERVICE_STREAM_SOURCES})
+file(GLOB SERVICE_DIAG_SOURCES CONFIGURE_DEPENDS ${SRC}/service/diag/*.cpp)
+add_library(sdrplay_core STATIC ${CORE_SOURCES} ${SERVICE_LIB_SOURCES} ${SERVICE_STREAM_SOURCES}
+            ${SERVICE_DIAG_SOURCES})
 target_include_directories(sdrplay_core PUBLIC ${SRC})
 target_link_libraries(sdrplay_core PUBLIC sdrplay_api_headers sdrplay_platform)
 sdrplay_set_warnings(sdrplay_core)
@@ -157,7 +160,7 @@ if(SDRPLAY_BUILD_TESTS AND EXISTS ${RTLSDR_TUNER_DIR}/src/tuner_r82xx.c)
   target_include_directories(airspy_dsp PUBLIC ${AIRSPY_DIR} ${AIRSPYHF_DIR})
   target_compile_options(airspy_dsp PRIVATE -w)
   target_link_libraries(airspy_dsp PUBLIC m)
-  add_library(sdrplay_core_extra STATIC ${CORE_SOURCES} ${SERVICE_LIB_SOURCES} ${SERVICE_STREAM_SOURCES} ${RTLSDR_SOURCES})
+  add_library(sdrplay_core_extra STATIC ${CORE_SOURCES} ${SERVICE_LIB_SOURCES} ${SERVICE_STREAM_SOURCES} ${SERVICE_DIAG_SOURCES} ${RTLSDR_SOURCES})
   target_include_directories(sdrplay_core_extra PUBLIC ${SRC})
   target_compile_definitions(sdrplay_core_extra PUBLIC OPENRSP_EXTRA_DEVICES=1)
   target_link_libraries(sdrplay_core_extra PUBLIC sdrplay_api_headers sdrplay_platform rtlsdr_tuners airspy_dsp)

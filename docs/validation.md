@@ -33,3 +33,19 @@ The upstream WinUSB helper was built for x64 and x86 and its usage command check
 Both Windows architectures were rebuilt after correcting libusb device identity on the address-zero virtual USB controller. The PE architecture, all 24 DLL export ordinals, all three DIAG=1 firmware hashes and the offline firmware-diagnostic and notch-bank tests passed. Native Inno Setup executables were built and tested on SDR-free Windows 10 x64 and x86 VM baselines. Both guest installations, WinUSB binding, real receiver bulk acquisition and clean-install rollback passed. The x86 upgrade and rollback over v0.1.0 preserved the original service executable, registry value, stopped state and WinUSB binding. A deliberate payload modification was rejected on uninstall and succeeded on retry after restoring the original file.
 
 The detailed [Windows setup test report](windows-installer.md) records measured rates, virtual ISO limitations, the firmware cold-start scope and guest signature-enforcement conditions.
+
+## 21 December 2026 development update
+
+The diagnostic-control and service-panel update was integrated into a separate worktree based on v0.1.1. The source-only build retained the public firmware directory option used by the installer build scripts.
+
+| Check | Result |
+|---|---|
+| Windows x64/x86 service, API DLL and WinUSB helper | All built from source |
+| API exports and architecture | 24 expected export names and ordinals on both architectures |
+| DIAG=1 and DIAG=2 firmware | All six images built; manifest and size verified |
+| Offline FwDiag and NotchBank | Passed, including configuration save/validation |
+| Diag IPC with mock host and real named pipe | All checks passed |
+| Hardware diagnostic test | Compiled |
+| Rust panel | Formatting, 41 workspace tests and Clippy with warnings denied passed |
+
+The updated binaries were not installed and the hardware diagnostic test was not rerun in this publication check. The earlier local experiment on a single RSP1 demonstrated a 12 MS/s, 14 MHz bandwidth stream; the experimental 15.95 MS/s bulk ceiling still needs sustained hardware validation. No new installer or release assets were produced in this source update.

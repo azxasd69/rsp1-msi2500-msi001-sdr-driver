@@ -36,10 +36,16 @@ struct NotchConfigSnapshot {
     std::uint64_t epoch = 1;
 };
 
+inline constexpr std::size_t kMaxNotchLines = 1024;
+
 NotchConfig defaultNotchConfig();
 void setNotchConfig(const NotchConfig &cfg);
 NotchConfigSnapshot notchConfigSnapshot();
+bool validateNotchConfig(const NotchConfig &cfg, std::string &err);
+bool formatNotchConfig(const NotchConfig &cfg, std::string &out, std::string &err);
 bool loadNotchConfigFile(const std::string &path, NotchConfig &cfg, std::string &err);
+// Атомарно записывает notch.conf (через временный файл в том же каталоге и обратную проверку).
+bool saveNotchConfigFile(const std::string &path, const NotchConfig &cfg, std::string &err);
 
 class NotchBank {
 public:

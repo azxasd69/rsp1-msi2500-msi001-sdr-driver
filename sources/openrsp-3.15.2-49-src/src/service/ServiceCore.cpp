@@ -26,6 +26,8 @@
 #include "service/Firmware.h"
 #include "service/Heartbeat.h"
 #include "service/ServiceDevice.h"
+#include "service/diag/DiagService.h"
+#include "service/diag/LogHub.h"
 
 #include <cstdarg>
 #include <cstdint>
@@ -51,7 +53,11 @@ std::string requestSerial(const ipc::ComShMem &c)
 
 ServiceCore::ServiceCore(ServiceConfig cfg)
     : cfg_(std::move(cfg)),
-      log_(cfg_.logSink, "sdrplay_apiService", Level::Error), // level 3 at start
+      notchConfigPath_(cfg_.notchConfigPath),
+      startMonoNs_(platform::monotonicNanos()),
+      logHub_(cfg_.diagIpc ? std::make_unique<diag::LogHub>(cfg_.logSink) : nullptr),
+      log_(logHub_ ? static_cast<platform::LogSink *>(logHub_.get()) : cfg_.logSink, "sdrplay_apiService",
+           Level::Error), // level 3 at start
       enumerator_([this] {
           if (cfg_.firmwareDir.empty()) cfg_.firmwareDir = kDefaultFirmwareDir;
           Enumerator::Deps d;
@@ -61,6 +67,7 @@ ServiceCore::ServiceCore(ServiceConfig cfg)
           d.firmwareDir = cfg_.firmwareDir;
           d.firmwareSet = resolveFirmwareSet(cfg_.firmwareSelection.c_str(), kDefaultFirmwareSet,
                                              &firmwareSelectionWarning_);
+          resolvedFirmwareSet_ = d.firmwareSet;
           d.ownFirmwareDir = cfg_.ownFirmwareDir;
           d.errlog = [this](const char *file, const char *func, int line, const std::string &msg) {
               errlog(file, func, line, "%s", msg.c_str());
@@ -68,6 +75,15 @@ ServiceCore::ServiceCore(ServiceConfig cfg)
           return d;
       }())
 {
+    gen_.fill(1);
+    if (logHub_) cfg_.logSink = logHub_.get(); // все логгеры службы и устройств пишут через LogRing
+    if (notchConfigPath_.empty()) {
+#if defined(_WIN32)
+        notchConfigPath_ = "C:\\ProgramData\\OpenRSP\\notch.conf";
+#else
+        notchConfigPath_ = "/etc/openrsp/notch.conf";
+#endif
+    }
     if (!firmwareSelectionWarning_.empty()) warnAlways("device control", firmwareSelectionWarning_);
 
     GlobalChannel::Handlers h;
@@ -81,7 +97,7 @@ ServiceCore::ServiceCore(ServiceConfig cfg)
         regWake_ = true;
         regCv_.notify_all();
     });
-    enumerator_.setOnSlotRemoved([this](int slot) { destroyDevice(slot); });
+    enumerator_.setOnSlotRemoved([this](int slot) { onSlotRemoved(slot); });
 }
 
 ServiceCore::~ServiceCore()
@@ -111,6 +127,15 @@ bool ServiceCore::start()
     if (!global_->create()) return false;
     std::memset(&global_->lastError(), 0, sizeof(sdrplay_api_TimedErrorInfoT));
     started_ = true;
+    if (cfg_.diagIpc && logHub_) {
+        diag_ = std::make_unique<diag::DiagService>(*this, *logHub_);
+        if (!diag_->start()) {
+            log_.log(Level::Warning, __func__, "Diag/Control v2 server: start failed (legacy IPC continues)");
+            diag_.reset();
+        } else {
+            emitDiagEvent(DIAG_TOPIC_SERVICE_STATE, DIAG_SEV_INFO, DIAG_IPC_SLOT_NONE, 0, 1);
+        }
+    }
     if (cfg_.backgroundThreads) {
         // Start order: watchdog thread, then registration thread.
         watchdog_ = platform::Thread::start(
@@ -169,6 +194,8 @@ void ServiceCore::shutdown()
     if (shutDown_) return;
     shutDown_ = true;
     stop_ = true;
+    if (diag_) emitDiagEvent(DIAG_TOPIC_SERVICE_STATE, DIAG_SEV_WARNING, DIAG_IPC_SLOT_NONE, 0, 2);
+    if (diag_) diag_->stop(); // освобождает lease/unlock-сессии и закрывает канал v2
     // Shutdown order: device objects first (stream and command threads exit,
     // objects unlinked) ...
     {
@@ -198,6 +225,7 @@ void ServiceCore::shutdown()
     }
     if (watchdog_) watchdog_->join();
     watchdog_.reset();
+    diag_.reset();
     global_->destroy(); // RespSema, CmdSema, ComMtx, ComShMem
     if (started_) log_.raw("sdrplay_apiService: service worker thread: Exit");
 }
@@ -213,6 +241,15 @@ void ServiceCore::destroyDevice(int slot)
     d->channel().stop(); // a watchdog blocked in postEvent() lets go within 500 ms
     while (d.use_count() > 1) platform::sleepMs(1);
     d.reset(); // ServiceDevice::teardown(): threads stopped, the 11 objects unlinked
+    std::uint32_t gen = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(enumerator_.mutex());
+        if (slot >= 0 && slot < static_cast<int>(ipc::kMaxDeviceSlots)) {
+            gen = ++gen_[static_cast<std::size_t>(slot)];
+        }
+    }
+    if (slot >= 0 && slot < static_cast<int>(ipc::kMaxDeviceSlots))
+        emitDiagEvent(DIAG_TOPIC_DEVICE_STATE, DIAG_SEV_INFO, static_cast<std::uint16_t>(slot), gen, 10);
 }
 
 // ------------------------------------------------- GlobalCmd::GetDevices
@@ -308,9 +345,12 @@ sdrplay_api_ErrT ServiceCore::onSelectDevice(ipc::ComShMem &c)
             return sdrplay_api_Fail;
         }
         s.dev = dev;
+        const std::uint32_t newGen = ++gen_[static_cast<std::size_t>(i)];
         std::memset(c.u.selectDevice.prefix, 0, sizeof c.u.selectDevice.prefix);
         std::strncpy(c.u.selectDevice.prefix, dev->prefix().c_str(), sizeof c.u.selectDevice.prefix - 1);
         dev->finishSetup(req.tuner);
+        emitDiagEvent(DIAG_TOPIC_SLOT_STATE, DIAG_SEV_INFO, static_cast<std::uint16_t>(i), newGen, 3);
+        emitDiagEvent(DIAG_TOPIC_DEVICE_STATE, DIAG_SEV_INFO, static_cast<std::uint16_t>(i), newGen, 1);
         return sdrplay_api_Success;
     }();
     if (r != sdrplay_api_Success)
@@ -407,14 +447,20 @@ void ServiceCore::watchdogOnce()
 {
     // Phase 1: presence probe (a reopen that reports no device = removed).
     std::vector<std::shared_ptr<ServiceDevice>> removed;
+    std::vector<int> removedLeases;
     {
         std::lock_guard<std::recursive_mutex> lk(enumerator_.mutex());
         for (int i = 0; i < static_cast<int>(ipc::kMaxDeviceSlots); ++i) {
             DeviceSlot &s = enumerator_.slot(i);
-            if (!s.dev || !s.handle) continue;
+            if (!s.handle) continue;
+            const bool leased = leases_[static_cast<std::size_t>(i)] != nullptr;
+            if (!s.dev && !leased) continue;
             if (s.handle->probeReopen() == platform::UsbDevice::kErrNoDevice) {
                 log_.log(Level::Error, __func__, "DevIdx%d: device removed", i);
-                removed.push_back(s.dev);
+                if (s.dev)
+                    removed.push_back(s.dev);
+                else
+                    removedLeases.push_back(i);
             }
         }
     }
@@ -425,6 +471,7 @@ void ServiceCore::watchdogOnce()
         d->postEvent(sdrplay_api_DeviceRemoved, p);
     }
     removed.clear();
+    for (int slot : removedLeases) dropLease(slot);
 
     // Phase 2: heartbeat accounting (3 missed periods -> release).
     std::lock_guard<std::recursive_mutex> lk(enumerator_.mutex());

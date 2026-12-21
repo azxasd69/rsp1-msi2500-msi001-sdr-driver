@@ -33,6 +33,16 @@ class LogSink {
 public:
     virtual ~LogSink() = default;
     virtual void write(LogPriority prio, const std::string &line) = 0;
+
+    // Перенастраивает файловый сток на другой путь (создаёт каталог/файл и, на
+    // Windows, обновляет HKLM\SOFTWARE\SdrplayServiceApi\Log_File). Возвращает false,
+    // если файловая часть стока не поддерживает смену пути.
+    virtual bool reconfigureFileLog(const std::string &path, std::string &err)
+    {
+        (void)path;
+        err = "file log reconfiguration is not supported by this sink";
+        return false;
+    }
 };
 
 // The OS system log. Never null.

@@ -39,6 +39,8 @@ struct Snapshot {
 
 // Running totals since process start; also arms the timing.
 Snapshot read();
+// Running totals without arming the timing (for read-only telemetry snapshots).
+Snapshot peek();
 
 // One block: true if it is to be timed (consumes one armed block).
 bool takeBlock();

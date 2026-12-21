@@ -28,23 +28,32 @@
 // Portable: talks to the OS only through src/platform/*.h interfaces.
 #pragma once
 
+#include "core/device/Device.h"
 #include "core/log/Logger.h"
 #include "platform/LogSink.h"
 #include "platform/Thread.h"
 #include "platform/Usb.h"
 #include "service/Enumerator.h"
 #include "service/GlobalChannel.h"
+#include "service/diag/DiagHost.h"
+#include "service/diag/LogHub.h"
 #include "service/stream/UsbEventThread.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace sdrplay {
 namespace service {
+
+namespace diag {
+class DiagService;
+} // namespace diag
 
 struct ServiceConfig {
     platform::LogSink *logSink = nullptr;       // required
@@ -61,12 +70,17 @@ struct ServiceConfig {
     std::string firmwareSelection;
     // Own images' directory (SDRPLAY_OWN_FIRMWARE_DIR); empty = firmwareDir + "/own".
     std::string ownFirmwareDir;
+    // Diag/Control IPC v2 server (named pipe on Windows). Default off: embedded services
+    // and tests opt in explicitly (the daemon enables it).
+    bool diagIpc = false;
+    // Notch configuration file reloaded by Diag v2 ReloadNotchConfig; empty = default path.
+    std::string notchConfigPath;
 };
 
-class ServiceCore {
+class ServiceCore : public diag::DiagHost {
 public:
     explicit ServiceCore(ServiceConfig cfg);
-    ~ServiceCore();
+    ~ServiceCore() override;
 
     // Logs Entry, creates the global IPC objects, starts the watchdog thread and
     // registration thread. false on failure (objects already released).
@@ -93,8 +107,70 @@ public:
     log::Logger &logger() { return log_; }
     GlobalChannel &globalChannel() { return *global_; }
     Enumerator &enumerator() { return enumerator_; }
+    diag::LogHub *logHub() { return logHub_.get(); }
+
+    // ---- Diag/Control IPC v2: DiagHost ----
+    std::uint32_t diagProcessId() const override;
+    std::uint64_t diagUptimeMs() const override;
+    std::uint32_t diagApiVersionBits() const override;
+    void diagBuildTag(char out[32]) const override;
+    std::uint64_t diagConfigEpoch() const override;
+    void diagLogSeqs(std::uint64_t &first, std::uint64_t &last) const override;
+    std::uint16_t diagSlotCount() override;
+    diag_status diagListSlots(diag_slot_info_t *out, std::uint16_t max, std::uint16_t &count) override;
+    void diagConfigSnapshot(diag_config_snapshot_t &out) const override;
+    diag_status diagDeviceSnapshot(const diag_slot_request_t &req, diag_device_snapshot_t &out) override;
+    diag_status diagSetLogLevel(const diag_set_log_level_request_t &req,
+                                diag_set_log_level_response_t &out) override;
+    diag_status diagReloadNotch(diag_reload_notch_response_t &out) override;
+    void diagClearLogRing(std::uint8_t scope, std::uint16_t slot) override;
+    diag_status diagGetNotchConfig(diag_notch_config_t &out, std::vector<double> &offsets,
+                                   std::vector<double> &rf) override;
+    diag_status diagApplyConfig(const diag_config_apply_request_t &req, const std::vector<double> &offsets,
+                                const std::vector<double> &rf, diag_config_apply_response_t &out,
+                                std::string &err) override;
+    diag_status diagSetLogFilePath(const diag_set_log_path_request_t &req,
+                                   diag_set_log_path_response_t &out) override;
+    diag_status diagLeaseAcquire(const diag_slot_request_t &req, std::uint32_t leaseId) override;
+    void diagLeaseRelease(std::uint16_t slot, std::uint32_t leaseId) override;
+    diag_status diagFwLogGet(const diag_slot_request_t &req, diag_fwdiag_log_t &out) override;
+    diag_status diagFwLogClear(const diag_slot_request_t &req) override;
+    diag_status diagFwSelfTest(const diag_fwdiag_selftest_request_t &req,
+                               diag_fwdiag_selftest_response_t &out) override;
+    diag_status diagFwUnlock(const diag_slot_request_t &req) override;
+    diag_status diagFwLock(const diag_slot_request_t &req) override;
+    diag_status diagWreg(const diag_wreg_request_t &req, diag_wreg_response_t &out) override;
+    diag_status diagRdreg(const diag_rdreg_request_t &req, diag_rdreg_response_t &out) override;
+    diag_status diagBatchWreg(const diag_batch_wreg_request_t &req, diag_batch_wreg_response_t &out) override;
+    diag_status diagSpiTuner(const diag_spi_tuner_request_t &req) override;
+    diag_status diagEepromRead(const diag_eeprom_read_request_t &req, diag_eeprom_read_response_t &out) override;
+    diag_status diagEepromWrite(const diag_eeprom_write_request_t &req) override;
+    diag_status diagRebootToLoader(const diag_reboot_request_t &req) override;
+    diag_status diagGetExperimental(const diag_slot_request_t &req,
+                                   diag_experimental_get_response_t &out) override;
+    diag_status diagSetExperimental(const diag_experimental_set_request_t &req) override;
 
 private:
+    struct LeaseSession {
+        std::mutex mtx;
+        bool closing = false;
+        std::unique_ptr<device::Device> model;
+        ipc::CmdMap cmdMap{};
+        sdrplay_api_TimedErrorInfoT lastError{};
+        std::uint32_t generation = 0;
+        std::uint32_t leaseId = 0;
+    };
+    std::shared_ptr<LeaseSession> findLeaseSession(const diag_slot_request_t &req, diag_status &st);
+    std::shared_ptr<LeaseSession> lockLeaseSession(const diag_slot_request_t &req, diag_status &st,
+                                                   std::unique_lock<std::mutex> &lk);
+    void onSlotRemoved(int slot);
+    void dropLease(int slot);
+    void destroyLeaseSession(int slot, const std::shared_ptr<LeaseSession> &sess);
+    void emitDiagEvent(std::uint16_t topic, std::uint8_t severity, std::uint16_t slot, std::uint32_t generation,
+                       std::uint32_t code);
+    void fillDeviceSnapshotFromDevice(const std::shared_ptr<ServiceDevice> &dev, diag_device_snapshot_t &out);
+    void fillDeviceSnapshotFromLease(LeaseSession &sess, diag_device_snapshot_t &out);
+
     sdrplay_api_ErrT onGetDevices(ipc::ComShMem &c);
     sdrplay_api_ErrT onSelectDevice(ipc::ComShMem &c);
     sdrplay_api_ErrT onReleaseDevice(ipc::ComShMem &c);
@@ -111,10 +187,19 @@ private:
     bool waitStop(std::uint32_t ms);
 
     ServiceConfig cfg_;
+    std::string resolvedFirmwareSet_; // set while building enumerator_ (declared before it)
+    std::string notchConfigPath_;
+    std::mutex configMtx_; // сериализует запись/применение конфигурации (L1 ApplyConfig)
+    std::uint64_t startMonoNs_ = 0;
+    std::unique_ptr<diag::LogHub> logHub_; // declares before log_ so log_ can use it as sink
     log::Logger log_;
     std::string firmwareSelectionWarning_; // set while building enumerator_ (declared before it)
     Enumerator enumerator_;
     std::unique_ptr<GlobalChannel> global_;
+    std::unique_ptr<diag::DiagService> diag_;
+    // Diagnostic lease sessions and per-slot generation counters; guarded by enumerator_.mutex().
+    std::array<std::shared_ptr<LeaseSession>, ipc::kMaxDeviceSlots> leases_{};
+    std::array<std::uint32_t, ipc::kMaxDeviceSlots> gen_{};
 
     std::unique_ptr<platform::Thread> watchdog_, registerDev_;
     // Global libusb event thread: started by the first

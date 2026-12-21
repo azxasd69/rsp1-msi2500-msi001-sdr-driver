@@ -18,12 +18,16 @@
 #include "core/dsp/DefaultNotchLines.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -35,7 +39,18 @@
 namespace sdrplay::dsp {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-constexpr std::size_t kMaxLines = 1024;
+constexpr std::size_t kMaxLines = kMaxNotchLines;
+
+std::string formatNumber(double v)
+{
+    char buf[64];
+    if (std::isfinite(v) && v == std::trunc(v) && std::fabs(v) < 1e15) {
+        std::snprintf(buf, sizeof buf, "%.0f", v);
+    } else {
+        std::snprintf(buf, sizeof buf, "%.17g", v);
+    }
+    return buf;
+}
 
 std::mutex g_mutex;
 NotchConfig g_cfg;
@@ -94,10 +109,127 @@ NotchConfigSnapshot notchConfigSnapshot()
     return NotchConfigSnapshot{g_cfg, g_epoch};
 }
 
+bool validateNotchConfig(const NotchConfig &cfg, std::string &err)
+{
+    if (!std::isfinite(cfg.bandwidthHz) || cfg.bandwidthHz <= 0.0 || cfg.bandwidthHz > 100000.0) {
+        err = "bad bandwidth_hz";
+        return false;
+    }
+    const std::size_t total = cfg.offsetsHz.size() + cfg.rfHz.size();
+    if (total > kMaxLines) {
+        err = "too many notch lines (max " + std::to_string(kMaxLines) + ")";
+        return false;
+    }
+    for (double v : cfg.offsetsHz) {
+        if (!std::isfinite(v)) {
+            err = "bad offset_hz";
+            return false;
+        }
+    }
+    for (double v : cfg.rfHz) {
+        if (!std::isfinite(v) || v <= 0.0) {
+            err = "bad rf_hz";
+            return false;
+        }
+    }
+    if (cfg.enabled && total == 0) {
+        err = "enabled but no offset_hz/rf_hz lines";
+        return false;
+    }
+    return true;
+}
+
+bool formatNotchConfig(const NotchConfig &cfg, std::string &out, std::string &err)
+{
+    if (!validateNotchConfig(cfg, err)) return false;
+    out.clear();
+    out += "# OpenRSP notch bank configuration\n";
+    out += "enabled = ";
+    out += cfg.enabled ? "1\n" : "0\n";
+    out += "bandwidth_hz = " + formatNumber(cfg.bandwidthHz) + "\n";
+    for (double v : cfg.offsetsHz) out += "offset_hz = " + formatNumber(v) + "\n";
+    for (double v : cfg.rfHz) out += "rf_hz = " + formatNumber(v) + "\n";
+    return true;
+}
+
+bool sameNotchConfig(const NotchConfig &a, const NotchConfig &b)
+{
+    return a.enabled == b.enabled && a.bandwidthHz == b.bandwidthHz && a.offsetsHz == b.offsetsHz &&
+           a.rfHz == b.rfHz;
+}
+
+bool saveNotchConfigFile(const std::string &path, const NotchConfig &cfg, std::string &err)
+{
+    std::string text;
+    if (!formatNotchConfig(cfg, text, err)) return false;
+    if (path.empty()) {
+        err = "empty config path";
+        return false;
+    }
+    namespace fs = std::filesystem;
+    const fs::path target = fs::path(std::u8string(path.begin(), path.end()));
+    std::error_code ec;
+    if (target.has_parent_path()) {
+        fs::create_directories(target.parent_path(), ec);
+        if (ec) {
+            err = "cannot create directory " + target.parent_path().string() + ": " + ec.message();
+            return false;
+        }
+    }
+    static std::atomic<std::uint64_t> tmpCounter{0};
+    const fs::path tmp = target.parent_path() /
+                         (target.filename().string() + ".tmp." +
+                          std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + "-" +
+                          std::to_string(++tmpCounter));
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            err = "cannot open " + tmp.string();
+            return false;
+        }
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        out.flush();
+        if (!out.good()) {
+            err = "write failed: " + tmp.string();
+            out.close();
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    // Обратная проверка: записанный файл обязан читаться парсером и давать тот же конфиг.
+    NotchConfig check;
+    if (!loadNotchConfigFile(tmp.string(), check, err)) {
+        err = "verify failed: " + err;
+        fs::remove(tmp, ec);
+        return false;
+    }
+    if (!sameNotchConfig(check, cfg)) {
+        err = "verify failed: parsed config differs";
+        fs::remove(tmp, ec);
+        return false;
+    }
+    ec.clear();
+    fs::rename(tmp, target, ec);
+    if (ec) {
+        // Не удаляем исходный файл до успешной замены: если rename не перезаписал цель,
+        // пробуем копированием поверх (при ошибке старый конфиг остаётся на месте).
+        std::error_code ec2;
+        fs::copy_file(tmp, target, fs::copy_options::overwrite_existing, ec2);
+        if (ec2) {
+            err = "cannot replace " + path + ": " + ec2.message();
+            fs::remove(tmp, ec);
+            return false;
+        }
+        fs::remove(tmp, ec2);
+    }
+    return true;
+}
+
 bool loadNotchConfigFile(const std::string &path, NotchConfig &cfg, std::string &err)
 {
     cfg = NotchConfig{};
-    std::ifstream in(path);
+    namespace fs = std::filesystem;
+    std::ifstream in(fs::path(std::u8string(path.begin(), path.end())));
     if (!in) {
         err = "cannot open " + path;
         return false;

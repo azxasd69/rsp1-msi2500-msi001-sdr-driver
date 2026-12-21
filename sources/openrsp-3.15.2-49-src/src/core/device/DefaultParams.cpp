@@ -50,6 +50,8 @@ DefaultParamsResult writeDefaultParams(ipc::CmdMap &map, std::int32_t rspDuoMode
         dev.fsFreq.fsHz = 2000000.0;
     }
 
+    // USB bulk (alt 3) is the default stream mode: it has no periodic isochronous losses.
+    dev.mode = sdrplay_api_BULK;
     a.tunerParams.bwType = sdrplay_api_BW_0_200;
     a.tunerParams.loMode = sdrplay_api_LO_Auto;
     a.tunerParams.gain.gRdB = 50;

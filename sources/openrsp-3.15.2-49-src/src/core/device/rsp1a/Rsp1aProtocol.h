@@ -73,7 +73,7 @@ class Protocol : public common::ProtocolBase {
 public:
     // hwVer: 255 (RSP1A) or 1 (RSP1); any other value is treated as the RSP1A.
     Protocol(std::uint8_t hwVer, sdrplay_api_DevParamsT *dev, sdrplay_api_RxChannelParamsT *rx,
-             sdrplay_api_InternalRfTestT *internal, Io &io);
+             sdrplay_api_InternalRfTestT *internal, Io &io, std::uint32_t *extFlags = nullptr);
 
     Model model() const { return model_; }
 
@@ -97,6 +97,23 @@ public:
     int fwDiagUnlock() { return fwDiag_.unlock(); }
     int fwDiagLock() { return fwDiag_.lock(); }
 
+    // Diag/Control IPC v2: firmware diagnostics and raw hardware access (L3).
+    int fwDiagProbe() { return fwDiag_.probe(); }
+    int fwDiagLog(fwdiag::Log &out) { return fwDiag_.getLog(out); }
+    int fwDiagLogClear() { return fwDiag_.clearLog(); }
+    int fwDiagSelfTest(std::uint8_t mask, std::uint8_t &pass, std::uint8_t &run)
+    {
+        return fwDiag_.selfTest(mask, pass, run);
+    }
+    int diagWreg(std::uint8_t reg, std::uint8_t syncFlags, std::uint32_t value);
+    int diagRdreg(std::uint8_t reg, std::uint32_t &value);
+    int diagBatchWreg(const std::uint32_t *words, std::uint8_t count, std::uint8_t &applied, std::uint8_t &error);
+    int diagSpiTuner(std::uint32_t word, std::uint8_t syncFlags) { return tunerWrite(word, syncFlags); }
+    int diagEepromRead(std::uint16_t addr, std::uint8_t *buf, std::uint16_t len);
+    int diagEepromWrite(std::uint16_t addr, const std::uint8_t *data, std::uint16_t len);
+    int diagRebootToLoader();
+    int diagPrepare();
+
     void onPacketToggles(const ToggleBits &t);
     int onPacketSampleNum(std::uint32_t sampleNum);
     void confirmAllPending(); // test helper
@@ -119,9 +136,15 @@ public:
     const DspRequests &dspRequests() const { return dsp_; }
 
 private:
+    // experimental profile helpers (RSP1/RSP1A L3)
+    void applyExperimentalPacket(FsState &st) const;
+    std::uint32_t *extFlags_ = nullptr;
+    std::uint32_t exp_ = 0;
     // primitives
     int ctl(std::uint8_t bmRT, std::uint8_t req, std::uint16_t wValue, std::uint16_t wIndex, std::uint16_t wLength,
             std::uint8_t *in = nullptr);
+    int ctlData(std::uint8_t bmRT, std::uint8_t req, std::uint16_t wValue, std::uint16_t wIndex,
+                const std::uint8_t *data, std::uint16_t len);
     int setRegister(std::uint8_t regByte, std::uint32_t value);
     int tunerWrite(std::uint32_t word, std::uint8_t syncFlag = 0)
     {
@@ -213,6 +236,7 @@ private:
     common::ProtocolState state_ = common::kStateIdle;
     bool bridgeOpen_ = false;
     bool fnAddrDone_ = false;
+    bool diagPrepared_ = false;
     rsp1b::hw::GpioShadows gpio_{};
 
     FsState fs_{};

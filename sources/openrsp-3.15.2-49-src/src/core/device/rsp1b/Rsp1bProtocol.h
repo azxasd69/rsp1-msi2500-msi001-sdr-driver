@@ -56,21 +56,26 @@ struct ControlTransfer {
     std::uint16_t wIndex = 0;
     std::uint16_t wLength = 0;
     std::uint16_t timeoutMs = 1000;
-    std::array<std::uint8_t, 32> data{};
+    // 64 bytes: firmware diagnostics (up to 64-byte EEPROM read/write chunks), 384-format log.
+    std::array<std::uint8_t, 64> data{};
     bool isIn() const { return (bmRequestType & 0x80) != 0; }
 };
 
 // Device-specific control requests (bmRequestType 0x40 out / 0xC0 in)
 enum : std::uint8_t {
+    kReqRestartCpu = 0x40,
     kReqWriteReg = 0x41,
     kReqReadReg = 0x42,
     kReqStart = 0x43,
+    kReqXdataWrite = 0x44,
     kReqStop = 0x45,
     kReqEepromRead = 0x46,
+    kReqEepromWrite = 0x47,
     kReqFnAddr = 0x48,
     kReqGpioExt = 0x49,
     kReqGpioDual0 = 0x4A,
     kReqGpioDual1 = 0x4B,
+    kReqBatch = 0x51, // firmware diagnostics BATCH (see core/device/common/FwDiag.h)
     kReqSetInterface = 0x0B, // standard SET_INTERFACE (bmRequestType 0x01)
 };
 
@@ -100,6 +105,7 @@ constexpr std::uint32_t kBridge5Open = 0x00000C;       // first Init after Selec
 constexpr std::uint32_t kBridge5Closed = 0x000004;     // bridgeUninit
 constexpr std::uint32_t kAdcPllUninit = 0x091300;      // bridgeUninit
 constexpr std::uint32_t kAdcPllFsChange = 0x011300;    // before a packet-format change
+constexpr std::uint32_t kAdcPllIdleRun = 0x018907;     // firmware boot value (ADCPLL_RUN set)
 constexpr std::uint32_t kTunerReg5Init = 0x28BB85;     // tuner register 5 (initHardware)
 constexpr std::uint32_t kTunerReg13Clear = 0x00000D;   // tuner trim register 13, no trims
 constexpr std::uint32_t kTunerReg14Clear = 0x00000E;   // tuner trim register 14, no trims
@@ -298,12 +304,31 @@ public:
     // AGC hand-off: programGain(gRdB) without the API validation (configureAgc path).
     int applyAgcGain(int gRdB);
 
+    // Diagnostic lease hardware preparation (idle bridge + clock).
+    int diagPrepare();
+
     bool fwDiagValid() const { return fwDiag_.valid(); }
     const fwdiag::Info &fwInfo() const { return fwDiag_.info(); }
     int fwDiagRefresh(fwdiag::Stats &out) { return fwDiag_.getStats(out); }
     int fwDiagStatus(fwdiag::Status &out) { return fwDiag_.getStatus(out); }
     int fwDiagUnlock() { return fwDiag_.unlock(); }
     int fwDiagLock() { return fwDiag_.lock(); }
+
+    // Diag/Control IPC v2: firmware diagnostics and raw hardware access (L3).
+    int fwDiagProbe() { return fwDiag_.probe(); }
+    int fwDiagLog(fwdiag::Log &out) { return fwDiag_.getLog(out); }
+    int fwDiagLogClear() { return fwDiag_.clearLog(); }
+    int fwDiagSelfTest(std::uint8_t mask, std::uint8_t &pass, std::uint8_t &run)
+    {
+        return fwDiag_.selfTest(mask, pass, run);
+    }
+    int diagWreg(std::uint8_t reg, std::uint8_t syncFlags, std::uint32_t value);
+    int diagRdreg(std::uint8_t reg, std::uint32_t &value);
+    int diagBatchWreg(const std::uint32_t *words, std::uint8_t count, std::uint8_t &applied, std::uint8_t &error);
+    int diagSpiTuner(std::uint32_t word, std::uint8_t syncFlags) { return tunerWrite(word, syncFlags); }
+    int diagEepromRead(std::uint16_t addr, std::uint8_t *buf, std::uint16_t len);
+    int diagEepromWrite(std::uint16_t addr, const std::uint8_t *data, std::uint16_t len);
+    int diagRebootToLoader();
 
     // Stream-thread hooks: packet header toggles (confirms pending updates).
     void onPacketToggles(const ToggleBits &t);
@@ -333,6 +358,8 @@ private:
     // primitives
     int ctl(std::uint8_t bmRT, std::uint8_t req, std::uint16_t wValue, std::uint16_t wIndex, std::uint16_t wLength,
             std::uint8_t *in = nullptr);
+    int ctlData(std::uint8_t bmRT, std::uint8_t req, std::uint16_t wValue, std::uint16_t wIndex,
+                const std::uint8_t *data, std::uint16_t len);
     int setRegister(std::uint8_t regByte, std::uint32_t value);
     int tunerWrite(std::uint32_t word, std::uint8_t syncFlag = 0)
     {
@@ -426,6 +453,7 @@ private:
     common::ProtocolState state_ = common::kStateIdle;
     bool bridgeOpen_ = false;         // bridge opened and not yet closed
     bool fnAddrDone_ = false;         // first Init after Select done
+    bool diagPrepared_ = false;       // opened by diagPrepare() for a diagnostic lease
     hw::GpioShadows gpio_{};
 
     FsState fs_{};

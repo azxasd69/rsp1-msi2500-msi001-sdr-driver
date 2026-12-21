@@ -19,6 +19,8 @@
 // control-transfer sequence as the RSP1B engine.
 #include "core/device/rsp1a/Rsp1aProtocol.h"
 
+#include "core/device/Experimental.h"
+
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -84,9 +86,26 @@ constexpr std::uint32_t kBandReprogramming =
 } // namespace
 
 Protocol::Protocol(std::uint8_t hwVer, sdrplay_api_DevParamsT *dev, sdrplay_api_RxChannelParamsT *rx,
-                   sdrplay_api_InternalRfTestT *internal, Io &io)
+                   sdrplay_api_InternalRfTestT *internal, Io &io, std::uint32_t *extFlags)
     : model_(modelOf(hwVer)), devShared_(dev), rxShared_(rx), internalShared_(internal), io_(io), fwDiag_(io)
 {
+    extFlags_ = extFlags;
+}
+
+void Protocol::applyExperimentalPacket(FsState &st) const
+{
+    const std::uint32_t exp = exp_;
+    const unsigned fmt = (exp & kExpFormatMask) >> kExpFormatShift;
+    switch (fmt) {
+    case 1: st.spp = 252; st.reg7 = 0x014u; break;
+    case 2: st.spp = 336; st.reg7 = 0x005u; break;
+    case 3: st.spp = 384; st.reg7 = 0x0A5u; break;
+    case 4: st.spp = 504; st.reg7 = 0xC94u; break;
+    case 5: st.spp = 504; st.reg7 = 0x414u; break;
+    default: break;
+    }
+    if (exp & kExpSwapIq) st.reg7 |= 0x200u;
+    if (exp & kExpBypassDecim) st.reg7 |= 0x008u;
 }
 
 // ------------------------------------------------------------------ primitives
@@ -165,6 +184,7 @@ void Protocol::select()
     // Reset all state: every shadow 0, first
     // Init after Select pending.
     state_ = kStateIdle;
+    exp_ = 0;
     fwDiag_.reset();
     bridgeOpen_ = false;
     fnAddrDone_ = false;
@@ -198,7 +218,7 @@ struct LimitError {
 };
 
 bool validateParams(Model model, const sdrplay_api_DevParamsT &d, const sdrplay_api_RxChannelParamsT &c, int tuner,
-                    LimitError &e)
+                    LimitError &e, bool allowOver10)
 {
     // device parameter checks, then tuner parameter checks, in a fixed order.
     const char *dfn = __func__;
@@ -215,8 +235,11 @@ bool validateParams(Model model, const sdrplay_api_DevParamsT &d, const sdrplay_
         e = {dfn, __LINE__, fmt("ppm out of range (%f:%f) = %f", -1000.0, 1000.0, d.ppm)};
         return false;
     }
-    if (!(d.fsFreq.fsHz >= 2000000.0 && d.fsFreq.fsHz <= 10000000.0)) {
-        e = {dfn, __LINE__, fmt("fsFreq fsHz out of range (%f:%f) = %f", 2000000.0, 10000000.0, d.fsFreq.fsHz)};
+    // > 12.1 MHz is supported only in bulk (mode 1) zero-IF (ifType 0), up to 15.95 MHz
+    const bool bulkZeroIf = (raw(d.mode) == 1 && raw(c.tunerParams.ifType) == 0);
+    const double maxFs = !allowOver10 ? 10000000.0 : (bulkZeroIf ? 15950000.0 : 12100000.0);
+    if (!(d.fsFreq.fsHz >= 2000000.0 && d.fsFreq.fsHz <= maxFs)) {
+        e = {dfn, __LINE__, fmt("fsFreq fsHz out of range (%f:%f) = %f", 2000000.0, maxFs, d.fsFreq.fsHz)};
         return false;
     }
     if (d.fsFreq.syncUpdate > 1) return rng(dfn, __LINE__, "fsFreq syncUpdate", 0, 1, d.fsFreq.syncUpdate);
@@ -273,7 +296,7 @@ bool validateParams(Model model, const sdrplay_api_DevParamsT &d, const sdrplay_
     // agc enable accepts every sdrplay_api_AgcControlT value (0..4); the message says (0:1)
     if (raw(k.agc.enable) < sdrplay_api_AGC_DISABLE || raw(k.agc.enable) > sdrplay_api_AGC_CTRL_EN)
         return trng(__LINE__, "agc enable", 0, 1, raw(k.agc.enable));
-    if (k.agc.syncUpdate < 0 || k.agc.syncUpdate > 1) return trng(__LINE__, "agc syncUpdate", 0, 1, k.agc.syncUpdate);
+    if (k.agc.syncUpdate != 0) return trng(__LINE__, "agc syncUpdate (unsupported; must be 0)", 0, 0, k.agc.syncUpdate);
     if (k.agc.setPoint_dBfs < -72 || k.agc.setPoint_dBfs > 0)
         return trng(__LINE__, "agc setPoint_dBfs", -72, 0, k.agc.setPoint_dBfs);
     if (c.rsp1aTunerParams.biasTEnable > 1) return trng(__LINE__, "rsp1a biasTEnable", 0, 1, c.rsp1aTunerParams.biasTEnable);
@@ -311,8 +334,9 @@ int Protocol::init()
     sdrplay_api_RxChannelParamsT c{};
     if (devShared_) d = *devShared_;
     if (rxShared_) c = *rxShared_;
+    exp_ = extFlags_ ? *extFlags_ : 0u;
     LimitError le;
-    if (!validateParams(model_, d, c, curTuner_, le)) {
+    if (!validateParams(model_, d, c, curTuner_, le, (exp_ & kExpFsOver10) != 0u)) {
         err(__FILE__, le.fn, le.line, le.msg);
         initFailStage_ = kInitParams;
         return sdrplay_api_OutOfRange;
@@ -328,7 +352,9 @@ int Protocol::init()
         initFailStage_ = kInitChannelState;
         return sdrplay_api_OutOfRange;
     }
+    applyExperimentalPacket(st);
     fs_ = st;
+    if (devShared_) devShared_->samplesPerPkt = static_cast<unsigned int>(st.spp);
     rfToggle_ = rfPending_ = false;
     fsToggle_ = fsPending_ = false;
     grToggle_ = grPending_ = false;
@@ -549,6 +575,11 @@ void Protocol::release()
     if (state_ != kStateIdle) {
         uninitImpl(false); // locked Uninit
     }
+    if (diagPrepared_) {
+        (void)setRegister(kRegAdcPll, kAdcPllUninit);
+        (void)setRegister(kRegBridge5, kBridge5Closed);
+        diagPrepared_ = false;
+    }
     if (bridgeOpen_) {
         setInterface(0);
         bridgeOpen_ = false;
@@ -628,9 +659,17 @@ void Protocol::configureDownConverter()
 
 int Protocol::programBand(bool bwUpdate)
 {
-    const int bw = raw(ch_.tunerParams.bwType);
+    const std::uint32_t exp = exp_;
+    const int bw = (exp & kExpBw14) ? 8000 : raw(ch_.tunerParams.bwType);
     const int ift = dcIfType_; // r0 IF code from the down-converter state
-    const std::uint32_t w0 = reg0Word(band_, bw, ift, bwUpdate && loFlag_);
+    auto applyExpReg0 = [exp](std::uint32_t w) {
+        const unsigned iflp = (exp & kExpIfLpMask) >> kExpIfLpShift;
+        if (iflp) w = (w & ~(7u << 20)) | (iflp << 20);
+        const std::uint32_t vco = (exp & kExpVcoLp) ? 1u : 0u;
+        w = (w & ~(1u << 23)) | (vco << 23);
+        return w;
+    };
+    const std::uint32_t w0 = applyExpReg0(reg0Word(band_, bw, ift, bwUpdate && loFlag_));
     if (const int rc = tunerWrite(w0); rc != 0) {
         errVerbose(OPENRSP_HERE,
             fmt("Tuner%d: register 0x09 write failed 0x%08X", curTuner_, rc));
@@ -660,19 +699,20 @@ int Protocol::programBand(bool bwUpdate)
     }
     if (bwUpdate) return 0;
     if (!loFlag_) {
-        if (tunerWrite(kTunerReg13Clear) != 0) return sdrplay_api_HwError;
+        if (tunerWrite((exp & kExpBw14) ? 0x1Du : kTunerReg13Clear) != 0) return sdrplay_api_HwError;
         if (tunerWrite(kTunerReg14Clear) != 0) return sdrplay_api_HwError;
         return 0;
     }
     loFlag_ = false;
     std::uint32_t v = 0;
     if (readTunerTrims(v) != 0) return sdrplay_api_HwError;
-    if (tunerWrite(reg0Word(band_, bw, ift, true)) != 0) return sdrplay_api_HwError;
+    if (tunerWrite(applyExpReg0(reg0Word(band_, bw, ift, true))) != 0) return sdrplay_api_HwError;
     rfUser_ = heldRfUser;
     r = writeRf();
     if (r != 0) return r;
     std::uint32_t r13 = 0, r14 = 0;
     bypassTrim(readbackTrims(v), 1, r13, r14);
+    if (exp & kExpBw14) r13 |= 0x10u;
     if (tunerWrite(r13) != 0) return sdrplay_api_HwError;
     if (tunerWrite(r14) != 0) return sdrplay_api_HwError;
     return 0;
@@ -766,11 +806,14 @@ int Protocol::programSampleRate()
     }
     AdcPll p;
     const double fsHz = dev_.fsFreq.fsHz;
-    if (!(2000000.0 <= fsHz && fsHz <= 10000000.0)) {
+    // > 12.1 MHz is supported only in bulk (mode 1) zero-IF (ifType 0), up to 15.95 MHz
+    const bool bulkZeroIf = (raw(dev_.mode) == 1 && raw(ch_.tunerParams.ifType) == 0);
+    const double maxFs = !(exp_ & kExpFsOver10) ? 10000000.0 : (bulkZeroIf ? 15950000.0 : 12100000.0);
+    if (!(2000000.0 <= fsHz && fsHz <= maxFs)) {
         err(OPENRSP_HERE, fmt("fsHz out of range %.6fHz ", fsHz));
         return sdrplay_api_OutOfRange;
     }
-    if (adcPll(fsHz, dev_.ppm, fs_.D, fs_.V, dev_.fsFreq.reCal, p) != 0) {
+    if (adcPll(fsHz, dev_.ppm, fs_.D, fs_.V, dev_.fsFreq.reCal, p, (exp_ & kExpFsOver10) != 0) != 0) {
         errWarning(OPENRSP_HERE, "requested invalid IntVal");
         return sdrplay_api_OutOfRange;
     }
@@ -1321,6 +1364,7 @@ int Protocol::update(int tuner, std::uint32_t reason, std::uint32_t ext1)
             err(OPENRSP_HERE, fmt("fsMHz out of range %.3f", dev_.fsFreq.fsHz / 1e6));
             return step("sample-rate state update", r);
         }
+        applyExperimentalPacket(st);
         const double oldMix = mix_;
         if (st.spp == fs_.spp && st.D == fs_.D && st.V == fs_.V) {
             fs_.wrapThr = st.wrapThr;
@@ -1336,6 +1380,7 @@ int Protocol::update(int tuner, std::uint32_t reason, std::uint32_t ext1)
             stopStream();
             setRegister(kRegAdcPll, kAdcPllFsChange);
             fs_ = st;
+            if (devShared_) devShared_->samplesPerPkt = static_cast<unsigned int>(st.spp);
             setInterface(fs_.alt);
             configureDownConverter();
             fsUser_ = true;
@@ -1515,6 +1560,8 @@ int Protocol::update(int tuner, std::uint32_t reason, std::uint32_t ext1)
     if (reason & sdrplay_api_Update_Ctrl_DCoffsetIQimbalance) configureDcIq();
     if (reason & sdrplay_api_Update_Ctrl_Decimation) updateDecimation();
     if (reason & sdrplay_api_Update_Ctrl_Agc) {
+        if (ch_.ctrlParams.agc.syncUpdate != 0)
+            return step("AGC control", sdrplay_api_NotEnabled);
         r = step("AGC control", configureAgc());
         if (r != 0) return r;
     }
@@ -1575,6 +1622,98 @@ int Protocol::update(int tuner, std::uint32_t reason, std::uint32_t ext1)
     }
     dsp_.agcForced = true;
     dsp_.agcUserRequest = true;
+    return 0;
+}
+
+// ------------------------------------------- Diag/Control IPC v2: raw access
+int Protocol::ctlData(std::uint8_t bmRT, std::uint8_t req, std::uint16_t wValue, std::uint16_t wIndex,
+                      const std::uint8_t *data, std::uint16_t len)
+{
+    if (!data || len == 0 || len > ControlTransfer{}.data.size()) return 1;
+    ControlTransfer t;
+    t.bmRequestType = bmRT;
+    t.bRequest = req;
+    t.wValue = wValue;
+    t.wIndex = wIndex;
+    t.wLength = len;
+    std::memcpy(t.data.data(), data, len);
+    const int r = io_.control(t);
+    return r == 0 ? 0 : 1;
+}
+
+int Protocol::diagWreg(std::uint8_t reg, std::uint8_t syncFlags, std::uint32_t value)
+{
+    // bits 7:5 of the register byte carry the sync-update flag; bits 4:0 the register number
+    const std::uint8_t regByte = static_cast<std::uint8_t>(((syncFlags & 7u) << 5) | (reg & 0x1Fu));
+    return setRegister(regByte, value);
+}
+
+int Protocol::diagRdreg(std::uint8_t reg, std::uint32_t &value)
+{
+    // RDREG (0x42): wIndex = byte offset in XDATA from 0xC000, reads 4 bytes
+    std::uint8_t b[4] = {0, 0, 0, 0};
+    if (ctl(0xC0, kReqReadReg, 0, static_cast<std::uint16_t>(reg), 4, b) != 0) return 1;
+    value = static_cast<std::uint32_t>(b[0]) | static_cast<std::uint32_t>(b[1]) << 8 |
+            static_cast<std::uint32_t>(b[2]) << 16 | static_cast<std::uint32_t>(b[3]) << 24;
+    return 0;
+}
+
+int Protocol::diagBatchWreg(const std::uint32_t *words, std::uint8_t count, std::uint8_t &applied,
+                            std::uint8_t &error)
+{
+    applied = 0;
+    error = 0;
+    if (!words || count == 0 || !fwDiag_.valid() || !fwDiag_.has(fwdiag::kFeatBatch)) return 1;
+    const fwdiag::Info &fi = fwDiag_.info();
+    const std::uint8_t maxCount = fi.batchMax > 7 ? 7 : fi.batchMax;
+    if (count > maxCount) return 1;
+    std::uint8_t buf[28] = {};
+    for (std::uint8_t i = 0; i < count; ++i) {
+        const std::uint32_t w = words[i];
+        buf[i * 4 + 0] = static_cast<std::uint8_t>(w & 0xFFu);
+        buf[i * 4 + 1] = static_cast<std::uint8_t>((w >> 8) & 0xFFu);
+        buf[i * 4 + 2] = static_cast<std::uint8_t>((w >> 16) & 0xFFu);
+        buf[i * 4 + 3] = static_cast<std::uint8_t>((w >> 24) & 0xFFu);
+    }
+    // 0x44 XDATA write requires the firmware unlock session; 0x51 executes the prepared words.
+    if (ctlData(0x40, rsp1b::kReqXdataWrite, fi.batchAddr, 0, buf, static_cast<std::uint16_t>(count * 4)) != 0) {
+        error = 1;
+        return 1;
+    }
+    if (ctl(0x40, rsp1b::kReqBatch, count, 0, 0, nullptr) != 0) {
+        error = 2;
+        return 1;
+    }
+    applied = count;
+    return 0;
+}
+
+int Protocol::diagEepromRead(std::uint16_t addr, std::uint8_t *buf, std::uint16_t len)
+{
+    if (!buf || len == 0 || len > 64) return 1;
+    return ctl(0xC0, rsp1b::kReqEepromRead, addr, 0, len, buf);
+}
+
+int Protocol::diagEepromWrite(std::uint16_t addr, const std::uint8_t *data, std::uint16_t len)
+{
+    if (!data || len == 0 || len > 64) return 1;
+    return ctlData(0x40, rsp1b::kReqEepromWrite, addr, 0, data, len);
+}
+
+int Protocol::diagRebootToLoader()
+{
+    // vendor 0x40, wValue = 0 (RAM select 0 = ROM loader); needs an active unlock session
+    return ctl(0x40, rsp1b::kReqRestartCpu, 0, 0, 0, nullptr);
+}
+
+int Protocol::diagPrepare()
+{
+    if (state_ != kStateIdle) return 1;
+    if (diagPrepared_) return 0;
+    if (writeBridgeGpio() != 0) return 1;
+    if (bridgeInit() != 0) return 1;
+    if (setRegister(kRegAdcPll, kAdcPllIdleRun) != 0) return 1;
+    diagPrepared_ = true;
     return 0;
 }
 

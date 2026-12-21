@@ -65,3 +65,19 @@ python scripts/package-release.py --version v0.1.1 --iscc 'C:\tools\Inno Setup 7
 ```
 
 The script generates both runtime ZIPs, both native-architecture setup executables, the corresponding source ZIP and `SHA256SUMS.txt` under `build/release-v0.1.1/assets/`. The [installer design and test report](windows-installer.md) explains the setup and rollback paths.
+
+## Service panel and control-channel tests
+
+The optional desktop panel is a separate Rust workspace. Install the pinned toolchain from its `rust-toolchain.toml`, Visual Studio Build Tools with MSVC and the Windows SDK, then run from the repository root:
+
+```powershell
+Set-Location tools/service-panel
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --release --locked -p panel-app
+```
+
+The executable is written to `build/rust/service-panel/release/rsp-service-panel.exe`. Launch it to connect to the installed service. Its `--selftest` queries the installed runtime and is separate from the offline Cargo tests. See [the panel README](../tools/service-panel/README.md).
+
+After building the Windows x64 service, follow [the test instructions](../analysis/tests/README.md) to compile and run the local named-pipe test. The hardware integration test is intended for a dedicated receiver and may perform register operations, a firmware self-test and EEPROM writes.

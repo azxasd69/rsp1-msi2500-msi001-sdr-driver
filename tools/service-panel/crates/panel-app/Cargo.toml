@@ -1,0 +1,15 @@
+[package]
+name = "panel-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rsp-service-panel"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+panel-backend = { path = "../panel-backend" }
+panel-domain = { path = "../panel-domain" }
+panel-ui = { path = "../panel-ui" }

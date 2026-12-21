@@ -34,13 +34,18 @@ const char *key(Stage s)
     return s < kCount ? k[s] : "?";
 }
 
-Snapshot read()
+Snapshot peek()
 {
-    g_armed.store(kArmBlocks, std::memory_order_relaxed);
     Snapshot s;
     for (unsigned i = 0; i < kCount; ++i) s.ns[i] = g_ns[i].load(std::memory_order_relaxed);
     s.blocks = g_blocks.load(std::memory_order_relaxed);
     return s;
+}
+
+Snapshot read()
+{
+    g_armed.store(kArmBlocks, std::memory_order_relaxed);
+    return peek();
 }
 
 bool takeBlock()

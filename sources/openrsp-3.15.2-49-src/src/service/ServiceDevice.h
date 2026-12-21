@@ -101,6 +101,7 @@ public:
     bool serveSlaveCommandOnce(std::uint32_t waitMs);
     log::Logger &logger() { return log_; }
     device::Device *model() { return model_.get(); }
+    stream::UsbStreamAdapter *usbStream() { return usbStream_.get(); }
     sdrplay_api_TunerSelectT tuner() const { return tuner_; }
     unsigned slot() const { return p_.slot; }
 

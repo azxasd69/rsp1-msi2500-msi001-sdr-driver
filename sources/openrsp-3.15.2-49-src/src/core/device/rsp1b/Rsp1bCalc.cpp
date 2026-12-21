@@ -59,6 +59,10 @@ constexpr double kPllAfcStepHz = kPllFracStepHz / 4096.0;
 constexpr double kPacketRateAlt1 = 23976.0;
 constexpr double kPacketRateAlt2 = 7992.0;
 constexpr double maxFsMHz(int spp, double packetRate) { return spp * packetRate / 1000000.0; }
+// Highest fs (MHz) in bulk (alt 3) zero-IF: the ADC PLL integer field is 5 bits
+// (INT = trunc(2 * fs_MHz) <= 31), so fs must stay below 16 MHz; 15.95 leaves margin.
+// This path is reachable only through the experimental kExpFsOver10 profile on RSP1/RSP1A.
+constexpr double kMaxBulkFsMHz = 15.95;
 
 // One packet format: samples per packet, iso alt setting, reg 7 coding and size bits (the
 // kPktFmtBurst3 bit follows from the alt setting), and whether fsMHz may equal the limit.
@@ -95,9 +99,13 @@ int fsState(double fsHz, bool lowIf, bool bulk, FsState &out)
     const double f = fsHz / 1000000.0;
     const FsFormat *first = lowIf ? std::begin(kLowIfFormats) : std::begin(kZeroIfFormats);
     const FsFormat *last = lowIf ? std::end(kLowIfFormats) - 1 : std::end(kZeroIfFormats) - 1;
-    if (!fits(f, *last)) return sdrplay_api_OutOfRange; // the caller reports the fsMHz value as out of range
+    // Above the ISO packet-rate limit of the last format (504 spp alt 1 = 12.084 MHz) only
+    // zero-IF bulk (alt 3) is supported: the same 504-sample format is clocked by USB bulk,
+    // up to kMaxBulkFsMHz (the ADC PLL limit, see above).
+    const bool overIso = !fits(f, *last);
+    if (overIso && (!bulk || lowIf || f > kMaxBulkFsMHz)) return sdrplay_api_OutOfRange; // caller reports fsMHz out of range
     const FsFormat *p = first;
-    while (!fits(f, *p)) ++p;
+    while (p < last && !fits(f, *p)) ++p;
     FsState s;
     s.fsMHz = f;
     s.alt = p->alt;
@@ -126,10 +134,11 @@ int fsState(double fsHz, bool lowIf, bool bulk, FsState &out)
     return sdrplay_api_Success;
 }
 
-int adcPll(double fsHz, double ppm, int D, int V, std::uint8_t reCal, AdcPll &out)
+int adcPll(double fsHz, double ppm, int D, int V, std::uint8_t reCal, AdcPll &out, bool allowOver10)
 {
     // ADC PLL INT/FRAC for fsHz
-    if (!(2000000.0 <= fsHz && fsHz <= 10000000.0)) return sdrplay_api_OutOfRange; // the caller reports the fsHz value as out of range
+    const double maxFs = allowOver10 ? 15950000.0 : 10000000.0;
+    if (!(2000000.0 <= fsHz && fsHz <= maxFs)) return sdrplay_api_OutOfRange; // the caller reports the fsHz value as out of range
     const double n = 12.0 * D * fsHz / kAdcRefHz * (1.0 - ppm * 1e-6);
     const int i = truncToI32(n);
     int frac = truncToI32((n - static_cast<double>(i)) * 1048576.0 + 0.5);

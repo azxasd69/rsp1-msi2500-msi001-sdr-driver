@@ -1,10 +1,13 @@
 #include "core/dsp/NotchBank.h"
 
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
 
 using namespace sdrplay::dsp;
@@ -143,9 +146,16 @@ bool testDefaultConfig()
     return cfg.enabled && cfg.rfHz.size() >= 200 && cfg.bandwidthHz == 100.0;
 }
 
+std::string tempConfPath(const char *stem)
+{
+    namespace fs = std::filesystem;
+    const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+    return (fs::temp_directory_path() / (std::string(stem) + "_" + std::to_string(ticks) + ".conf")).string();
+}
+
 bool testConfigFile()
 {
-    const char *path = "notch_test_tmp.conf";
+    const std::string path = tempConfPath("notch_test_tmp");
     {
         std::ofstream f(path);
         f << "# test\nenabled=1\nbandwidth_hz=100\noffset_hz=-150000\nrf_hz=288000000\n";
@@ -153,12 +163,66 @@ bool testConfigFile()
     NotchConfig cfg;
     std::string err;
     const bool ok = loadNotchConfigFile(path, cfg, err);
-    std::remove(path);
+    std::remove(path.c_str());
     std::printf("config load: %s enabled=%d bw=%.1f offsets=%zu rf=%zu\n",
                 ok ? "ok" : err.c_str(), cfg.enabled ? 1 : 0, cfg.bandwidthHz,
                 cfg.offsetsHz.size(), cfg.rfHz.size());
     return ok && cfg.enabled && cfg.bandwidthHz == 100.0 && cfg.offsetsHz.size() == 1 &&
            cfg.rfHz.size() == 1 && cfg.offsetsHz[0] == -150000.0 && cfg.rfHz[0] == 288000000.0;
+}
+
+bool testConfigSaveRoundtrip()
+{
+    const std::string path = tempConfPath("notch_save_tmp");
+    std::remove(path.c_str());
+    NotchConfig cfg;
+    cfg.enabled = true;
+    cfg.bandwidthHz = 123.5;
+    cfg.offsetsHz = {-150000.0, 749997.321};
+    cfg.rfHz = {288000000.0};
+    std::string err;
+    if (!saveNotchConfigFile(path, cfg, err)) {
+        std::printf("config save failed: %s\n", err.c_str());
+        return false;
+    }
+    NotchConfig back;
+    const bool loaded = loadNotchConfigFile(path, back, err);
+    const bool same = loaded && back.enabled && back.bandwidthHz == cfg.bandwidthHz &&
+                      back.offsetsHz == cfg.offsetsHz && back.rfHz == cfg.rfHz;
+    // Повторная запись поверх существующего файла должна заменять содержимое.
+    NotchConfig cfg2;
+    cfg2.enabled = false;
+    cfg2.bandwidthHz = 50.0;
+    const bool overwritten = saveNotchConfigFile(path, cfg2, err);
+    NotchConfig back2;
+    const bool loaded2 = overwritten && loadNotchConfigFile(path, back2, err);
+    const bool same2 = loaded2 && !back2.enabled && back2.bandwidthHz == 50.0 && back2.offsetsHz.empty() &&
+                       back2.rfHz.empty();
+
+    // Валидация: некорректные конфигурации отклоняются.
+    NotchConfig bad;
+    bad.enabled = true;
+    const bool rejectEmpty = !validateNotchConfig(bad, err);
+    bad.enabled = false;
+    bad.bandwidthHz = 0.0;
+    const bool rejectBw = !validateNotchConfig(bad, err);
+    bad.bandwidthHz = 200000.0;
+    const bool rejectBwHigh = !validateNotchConfig(bad, err);
+    bad.bandwidthHz = 100.0;
+    bad.rfHz = {-1.0};
+    const bool rejectRf = !validateNotchConfig(bad, err);
+    bad.rfHz = {1.0};
+    bad.offsetsHz = {std::nan("")};
+    const bool rejectNan = !validateNotchConfig(bad, err);
+    bad.offsetsHz.assign(kMaxNotchLines + 1, 100000.0);
+    bad.rfHz.clear();
+    const bool rejectLimit = !validateNotchConfig(bad, err);
+
+    std::remove(path.c_str());
+    std::printf("config save: roundtrip=%d overwrite=%d rejects=%d%d%d%d%d%d\n", same ? 1 : 0, same2 ? 1 : 0,
+                rejectEmpty ? 1 : 0, rejectBw ? 1 : 0, rejectBwHigh ? 1 : 0, rejectRf ? 1 : 0, rejectNan ? 1 : 0,
+                rejectLimit ? 1 : 0);
+    return same && same2 && rejectEmpty && rejectBw && rejectBwHigh && rejectRf && rejectNan && rejectLimit;
 }
 } // namespace
 
@@ -171,6 +235,7 @@ int main()
     ok = testHighFrequencyBandwidth() && ok;
     ok = testDefaultConfig() && ok;
     ok = testConfigFile() && ok;
+    ok = testConfigSaveRoundtrip() && ok;
     NotchConfig off;
     setNotchConfig(off);
     std::printf(ok ? "OK: all NotchBank tests passed\n" : "FAIL: NotchBank tests\n");

@@ -30,3 +30,9 @@ The API library exposes the SDRplay-compatible 3.15 C ABI. A separate service ow
 On the tested RSP1, EP1 delivers 1024-byte radio packets. A 16-byte header contains `sampleNum` and change indicators; the remaining 1008 bytes hold samples in one of the supported formats. ISO alt1 uses up to three packets per microframe and alt3 uses bulk. The service checks ISO completion status and offsets, parses the sample counter, performs DSP and sends I/Q to the client. Windows uses a baseline C++20 build with separate SSE2/AVX2 kernel implementations.
 
 The firmware runs on the MSi2500 8051 and manages USB, the bridge and SPI tuner control. The `FwDiag` layer detects diagnostic firmware at initialization. The service heartbeat reads diagnostic counters every five seconds when supported; the stream also records input sample gaps.
+
+## Local diagnostics and control
+
+The enhanced service exposes a separate versioned named pipe for telemetry, logs, configuration and diagnostic hardware operations. The original SDRplay API and its shared-memory stream path continue to carry standard receive operations. The new Rust workspace provides background workers, a backend, domain models and a bilingual desktop UI. It discovers service capabilities at handshake and firmware features at runtime.
+
+See [Diag/Control IPC](diag-control.md) for wire contracts, access policy, lease ownership and experimental profiles.

@@ -369,6 +369,7 @@ int Protocol::initChannelState(int tuner, bool master)
             return sdrplay_api_OutOfRange;
         }
         fs_ = st;
+    if (devShared_) devShared_->samplesPerPkt = static_cast<unsigned int>(st.spp);
         rfToggle_ = rfPending_ = false;
         fsToggle_ = fsPending_ = false;
         grToggle_ = false;
@@ -1724,6 +1725,7 @@ int Protocol::update(int T, std::uint32_t reason, std::uint32_t ext1, bool fromM
                 stopStream();
                 setRegister(kRegAdcPll, kAdcPllFsChange);
                 fs_ = st;
+    if (devShared_) devShared_->samplesPerPkt = static_cast<unsigned int>(st.spp);
                 setInterface(fs_.alt);
                 configureDownConverter(T);
                 fsReportReq_ = true;
