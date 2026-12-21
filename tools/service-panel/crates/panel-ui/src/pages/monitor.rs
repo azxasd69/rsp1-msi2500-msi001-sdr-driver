@@ -1,92 +1,163 @@
-//! Страница «Мониторинг и диагностика»: слоты, снимок приёмника и счётчики (v2).
+//! Read-only overview and detailed diagnostics of the selected receiver.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Align, Color32, RichText};
+use panel_domain::capabilities::fw_feature;
+use panel_domain::diag::{section, DeviceView, DiagRequest, MonitorData, SlotView};
+use panel_domain::domain::HostState;
+use panel_domain::state::{ExportJob, MonitorState};
 
 use crate::i18n::{self, Language};
 use crate::pages::PageContext;
 use crate::theme::{
-    ACCENT, ACCENT_BG, ACCENT_TEXT, BORDER, DANGER, LOG_TEXT, MUTED, SUCCESS, SUCCESS_BG, SURFACE,
-    SURFACE_2, TEXT, WARNING, WARNING_BG,
+    ACCENT, ACCENT_TEXT, BORDER, DANGER, DANGER_BG, MUTED, SUCCESS, SUCCESS_BG, SURFACE, SURFACE_2,
+    TEXT, WARNING, WARNING_BG,
 };
 use crate::widgets::{
-    action_row, badge, btn_danger, btn_primary, btn_secondary, card, card_header, card_title,
-    console_frame, field_w, fmt_count, hint_text, kv_block_t, kv_row_t, kv_t, page_header,
+    action_row, badge, btn_danger, btn_primary, btn_secondary, card, fmt_count, page_header,
     sparkline, three_columns, two_cards, two_columns, warning_banner,
 };
-use panel_domain::capabilities::fw_feature;
-use panel_domain::diag::{section, DiagRequest};
 
-fn count_or_warn(ui: &mut egui::Ui, label: &str, value: u64, warn: bool, tip: &str) {
-    let color = if warn && value > 0 { WARNING } else { TEXT };
-    let value = fmt_count(value);
-    ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            let resp = ui.label(RichText::new(label).size(11.5).color(MUTED));
-            if !tip.is_empty() {
-                resp.on_hover_text(tip);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let vresp = ui.label(RichText::new(&value).monospace().size(11.5).color(color));
-                if !tip.is_empty() {
-                    vresp.on_hover_text(tip);
-                }
-            });
-        });
-        hint_text(ui, tip);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Overview,
+    Receiver,
+    Transport,
+    Firmware,
+    Events,
+}
+
+impl Section {
+    fn title(self, l: Language) -> &'static str {
+        match self {
+            Self::Overview => l.pick("Обзор", "Overview"),
+            Self::Receiver => l.pick("Приёмник и слоты", "Receiver & slots"),
+            Self::Transport => l.pick("Поток, USB и DSP", "Stream, USB & DSP"),
+            Self::Firmware => l.pick("Прошивка", "Firmware"),
+            Self::Events => l.pick("События", "Events"),
+        }
+    }
+}
+
+fn section_title(ui: &mut egui::Ui, l: Language, section: Section, jump: Option<Section>) {
+    ui.add_space(8.0);
+    let response = ui.label(
+        RichText::new(section.title(l))
+            .size(18.0)
+            .strong()
+            .color(TEXT),
+    );
+    if jump == Some(section) {
+        response.scroll_to_me(Some(Align::TOP));
+    }
+    ui.add_space(6.0);
+}
+
+fn heading(ui: &mut egui::Ui, title: &str, description: &str) {
+    ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+    if !description.is_empty() {
+        ui.label(RichText::new(description).size(11.5).color(MUTED));
+    }
+    ui.add_space(8.0);
+}
+
+// A compact row with bounded label/value columns. Both wrap at high zoom;
+// full descriptions remain available by hovering the relevant field.
+fn value_row(ui: &mut egui::Ui, label: &str, value: &str, color: Color32, tip: &str) {
+    let width = ui.available_width();
+    if width < 180.0 {
+        ui.label(RichText::new(label).size(12.0).color(MUTED))
+            .on_hover_text(tip);
+        ui.label(RichText::new(value).monospace().size(12.5).color(color))
+            .on_hover_text(tip);
+        return;
+    }
+    let spacing = ui.spacing().item_spacing.x;
+    let label_width = (width - spacing) * 0.53;
+    let value_width = width - spacing - label_width;
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [label_width, 20.0],
+            egui::Label::new(RichText::new(label).size(12.0).color(MUTED))
+                .wrap()
+                .halign(Align::LEFT),
+        )
+        .on_hover_text(tip);
+        ui.add_sized(
+            [value_width, 20.0],
+            egui::Label::new(RichText::new(value).monospace().size(12.5).color(color))
+                .wrap()
+                .halign(Align::RIGHT),
+        )
+        .on_hover_text(tip);
     });
 }
 
-fn count_row(ui: &mut egui::Ui, label: &str, value: u64, tip: &str) {
-    let v = fmt_count(value);
-    kv_row_t(ui, label, &v, tip);
+fn value(ui: &mut egui::Ui, label: &str, text: &str, tip: &str) {
+    value_row(ui, label, text, TEXT, tip);
 }
 
-fn spark_metric(
-    ui: &mut egui::Ui,
-    l: Language,
-    title: &str,
-    tip: &str,
-    values: &[f64],
-    color: Color32,
-    unit: &str,
-) {
-    let value = values
-        .last()
-        .map(|v| format!("{v:.1} {unit}"))
-        .unwrap_or_else(|| format!("— {unit}"));
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(title).size(11.5).color(MUTED))
-            .on_hover_text(tip);
-        ui.label(RichText::new(value).monospace().size(11.0).color(TEXT))
-            .on_hover_text(tip);
-    });
-    sparkline(ui, l, values, color, 44.0);
+fn count(ui: &mut egui::Ui, label: &str, n: u64, warning: bool, tip: &str) {
+    value_row(
+        ui,
+        label,
+        &fmt_count(n),
+        if warning && n != 0 { WARNING } else { TEXT },
+        tip,
+    );
 }
 
-#[derive(Default)]
-struct UsbSummary {
-    known: bool,
-    present: bool,
-    stream_active: bool,
-    owner: Option<u8>,
-    serial: Option<String>,
-    mode: Option<u8>,
-    alt: Option<u8>,
-    iso_errors: Option<u64>,
-    overflows: Option<u64>,
+fn separator(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.label(RichText::new(title).size(12.0).strong().color(ACCENT_TEXT));
+    ui.add_space(2.0);
+}
+
+fn no_data(ui: &mut egui::Ui, l: Language) {
+    ui.label(
+        RichText::new(l.pick(
+            "Нет данных в текущем снимке",
+            "Unavailable in this snapshot",
+        ))
+        .color(MUTED),
+    );
+}
+
+fn has(snap: &DeviceView, section: u32) -> bool {
+    snap.sections_mask & section != 0
+}
+
+fn mode_name(mode: u8) -> &'static str {
+    if mode == 1 {
+        "Bulk"
+    } else {
+        "ISO"
+    }
+}
+
+fn yes_no(l: Language, flag: bool) -> &'static str {
+    if flag {
+        l.pick("да", "yes")
+    } else {
+        l.pick("нет", "no")
+    }
+}
+
+fn on_off(l: Language, flag: Option<bool>) -> &'static str {
+    match flag {
+        Some(true) => l.pick("Вкл.", "On"),
+        Some(false) => l.pick("Выкл.", "Off"),
+        None => "—",
+    }
 }
 
 fn fmt_gib(l: Language, bytes: u64) -> String {
-    let gib = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    if gib >= 1.0 {
-        format!("{gib:.1} {}", l.pick("ГБ", "GB"))
-    } else {
-        format!(
-            "{:.0} {}",
-            bytes as f64 / (1024.0 * 1024.0),
-            l.pick("МБ", "MB")
-        )
-    }
+    format!(
+        "{:.1} {}",
+        bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        l.pick("ГиБ", "GiB")
+    )
 }
 
 fn load_color(percent: f32) -> Color32 {
@@ -101,1402 +172,1570 @@ fn load_color(percent: f32) -> Color32 {
 
 fn usage_bar(ui: &mut egui::Ui, fraction: f32, color: Color32) {
     let fraction = fraction.clamp(0.0, 1.0);
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 8.0), egui::Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same(4), SURFACE_2);
     if fraction > 0.0 {
-        let fill = egui::Rect::from_min_size(
-            rect.min,
-            egui::vec2((rect.width() * fraction).max(2.0), rect.height()),
-        );
+        let fill =
+            egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction, rect.height()));
         ui.painter()
             .rect_filled(fill, egui::CornerRadius::same(4), color);
     }
 }
 
-fn stat_tile<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+fn metric_tile(ui: &mut egui::Ui, label: &str, val: &str, detail: &str, color: Color32, tip: &str) {
     egui::Frame::new()
         .fill(SURFACE)
         .stroke(egui::Stroke::new(1.0, BORDER))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(136.0);
-            add(ui)
-        })
-        .inner
-}
-
-/// Компактная плитка параметра приёмника: подпись, значение, уточнение и пояснение.
-fn receiver_tile(ui: &mut egui::Ui, label: &str, value: &str, detail: &str, tip: &str) {
-    egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(egui::Stroke::new(1.0, BORDER))
-        .corner_radius(egui::CornerRadius::same(10))
+        .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(74.0);
-            ui.label(RichText::new(label).size(11.5).color(MUTED))
+            ui.label(RichText::new(label).size(12.0).color(MUTED))
                 .on_hover_text(tip);
-            ui.add(
-                egui::Label::new(RichText::new(value).size(18.0).strong().color(TEXT))
-                    .wrap()
-                    .selectable(false),
-            )
-            .on_hover_text(tip);
+            ui.label(RichText::new(val).size(22.0).strong().color(color))
+                .on_hover_text(tip);
             if !detail.is_empty() {
-                ui.label(RichText::new(detail).size(11.5).color(ACCENT_TEXT))
+                ui.label(RichText::new(detail).size(11.5).color(MUTED))
                     .on_hover_text(tip);
             }
-            ui.add_space(2.0);
         });
 }
 
-fn bool_state(l: Language, value: Option<bool>) -> String {
-    match value {
-        Some(true) => l.pick("вкл", "on").to_string(),
-        Some(false) => l.pick("выкл", "off").to_string(),
-        None => "—".to_string(),
+fn active_slot(data: Option<&MonitorData>, selected: Option<u16>) -> Option<&SlotView> {
+    let data = data?;
+    let id = data.snapshot.as_ref().map(|s| s.slot_id).or(selected);
+    id.and_then(|id| data.slots.iter().find(|s| s.slot_id == id))
+        .or_else(|| data.slots.iter().find(|s| s.present))
+}
+
+fn overview(ui: &mut egui::Ui, l: Language, data: Option<&MonitorData>, monitor: &MonitorState) {
+    let snap = data.and_then(|d| d.snapshot.as_ref());
+    let slot = active_slot(data, monitor.selected_slot);
+    let is_active = snap.is_some_and(|s| s.streaming) || slot.is_some_and(|s| s.stream_state);
+    let is_present = slot.is_some_and(|s| s.present) || snap.is_some();
+    let latest = monitor.history.back().filter(|_| is_active);
+    card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if is_active {
+                badge(
+                    ui,
+                    l.pick("Приём активен", "Reception active"),
+                    SUCCESS,
+                    SUCCESS_BG,
+                );
+            } else if is_present {
+                badge(
+                    ui,
+                    l.pick("Приём остановлен", "Reception stopped"),
+                    MUTED,
+                    SURFACE_2,
+                );
+            } else if data.is_some() {
+                badge(
+                    ui,
+                    l.pick("Приёмник не найден", "Receiver not found"),
+                    WARNING,
+                    WARNING_BG,
+                );
+            } else {
+                badge(
+                    ui,
+                    l.pick("Ожидание данных", "Waiting for data"),
+                    MUTED,
+                    SURFACE_2,
+                );
+            }
+            if let Some(slot) = slot {
+                ui.label(
+                    RichText::new(format!("{} · {}", slot.model, slot.serial))
+                        .size(14.0)
+                        .strong(),
+                );
+                ui.label(RichText::new(i18n::owner_label(l, slot.owner_kind)).color(MUTED));
+            }
+            if let Some(s) = snap.filter(|s| has(s, section::TRANSPORT_STATS)) {
+                ui.label(
+                    RichText::new(format!("{} / alt {}", mode_name(s.stream_mode), s.alt))
+                        .color(ACCENT_TEXT),
+                );
+            }
+        });
+        ui.add_space(8.0);
+        let params = snap
+            .filter(|s| has(s, section::PARAMS) && s.params.valid)
+            .map(|s| &s.params);
+        let rf = params
+            .map(|p| i18n::fmt_hz(l, p.rf_hz))
+            .unwrap_or_else(|| "—".into());
+        let fs = params
+            .map(|p| {
+                format!(
+                    "{} {:.3} {}",
+                    l.pick("Задано", "Configured"),
+                    p.fs_hz / 1e6,
+                    l.pick("Мвыб/с", "MS/s")
+                )
+            })
+            .unwrap_or_default();
+        let throughput = latest
+            .and_then(|p| p.transport_bytes_per_s)
+            .map(|v| format!("{:.1} {}", v / 1e6, l.pick("МБ/с", "MB/s")))
+            .unwrap_or_else(|| "—".into());
+        let published = latest
+            .map(|p| {
+                format!(
+                    "{:.0} {}",
+                    p.published_per_s,
+                    l.pick("блоков/с", "blocks/s")
+                )
+            })
+            .unwrap_or_default();
+        let missing = snap
+            .filter(|s| has(s, section::DEVICE_STATS))
+            .map(|s| s.dstats.gap_samples);
+        let delta = latest
+            .map(|p| {
+                format!(
+                    "+{} {}",
+                    fmt_count(p.gap_samples_delta),
+                    l.pick("за снимок", "per snapshot")
+                )
+            })
+            .unwrap_or_default();
+        three_columns(
+            ui,
+            185.0,
+            |ui| {
+                metric_tile(ui, l.pick("Центр RF", "RF center"), &rf, &fs, TEXT,
+                l.pick("Аппаратная частота настройки и заданная частота дискретизации, не частота VFO.", "Hardware center frequency and configured sample rate, not VFO frequency."))
+            },
+            |ui| {
+                metric_tile(
+                    ui,
+                    l.pick("Скорость USB", "USB throughput"),
+                    &throughput,
+                    &published,
+                    ACCENT_TEXT,
+                    l.pick(
+                        "Прирост байтов USB-очереди и переданных приложению блоков между снимками.",
+                        "USB queue byte and consumer block rates between snapshots.",
+                    ),
+                )
+            },
+            |ui| {
+                metric_tile(
+                    ui,
+                    l.pick("Пропущено отсчётов", "Missing samples"),
+                    &missing.map(fmt_count).unwrap_or_else(|| "—".into()),
+                    &delta,
+                    if missing.is_some_and(|v| v > 0) {
+                        WARNING
+                    } else {
+                        TEXT
+                    },
+                    l.pick(
+                        "Накопленные пропуски отсчётов за сеанс.",
+                        "Cumulative sample gaps in the session.",
+                    ),
+                )
+            },
+        );
+        if let Some(s) = snap {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if has(s, section::DEVICE_STATS) {
+                    let errors = s.dstats.read_errors;
+                    badge(
+                        ui,
+                        &format!(
+                            "{} {}",
+                            l.pick("Ошибки чтения", "Read errors"),
+                            fmt_count(errors)
+                        ),
+                        if errors > 0 { WARNING } else { TEXT },
+                        if errors > 0 { WARNING_BG } else { SURFACE_2 },
+                    );
+                }
+                if has(s, section::TRANSPORT_STATS) {
+                    let n = s.tstats.overflows;
+                    badge(
+                        ui,
+                        &format!("{} {}", l.pick("Переполнения", "Overflows"), fmt_count(n)),
+                        if n > 0 { WARNING } else { TEXT },
+                        if n > 0 { WARNING_BG } else { SURFACE_2 },
+                    );
+                }
+            });
+        }
+    });
+}
+
+fn graph(ui: &mut egui::Ui, l: Language, title: &str, values: &[f64], color: Color32, unit: &str) {
+    let latest = values
+        .last()
+        .map(|v| format!("{v:.1} {unit}"))
+        .unwrap_or_else(|| "—".into());
+    value(ui, title, &latest, "");
+    sparkline(ui, l, values, color, 48.0);
+}
+
+fn dynamics(ui: &mut egui::Ui, l: Language, monitor: &MonitorState) {
+    card(ui, |ui| {
+        heading(
+            ui,
+            l.pick("Динамика потока", "Stream trends"),
+            l.pick(
+                "Последние 120 снимков · интервал около 1 с",
+                "Last 120 snapshots · approximately 1 s apart",
+            ),
+        );
+        if monitor.history.is_empty() {
+            ui.label(RichText::new(l.pick("Графики появятся через несколько секунд после начала приёма в любом приложении.", "Charts appear a few seconds after reception begins in any application.")).color(MUTED));
+            return;
+        }
+        let blocks = monitor.blocks_series();
+        let published = monitor.published_series();
+        let gaps = monitor.gap_series();
+        let iso = monitor.iso_error_series();
+        two_columns(
+            ui,
+            285.0,
+            |ui| {
+                graph(
+                    ui,
+                    l,
+                    l.pick("Получено", "Received"),
+                    &blocks,
+                    ACCENT,
+                    l.pick("бл/с", "blocks/s"),
+                );
+                ui.add_space(6.0);
+                graph(
+                    ui,
+                    l,
+                    l.pick("Передано приложению", "Delivered"),
+                    &published,
+                    SUCCESS,
+                    l.pick("бл/с", "blocks/s"),
+                );
+            },
+            |ui| {
+                graph(
+                    ui,
+                    l,
+                    l.pick("Разрывы за интервал", "Gaps per interval"),
+                    &gaps,
+                    WARNING,
+                    "",
+                );
+                ui.add_space(6.0);
+                graph(
+                    ui,
+                    l,
+                    l.pick("Ошибки ISO за интервал", "ISO errors per interval"),
+                    &iso,
+                    DANGER,
+                    "",
+                );
+            },
+        );
+    });
+}
+
+fn host_resources(ui: &mut egui::Ui, l: Language, host: &HostState) {
+    two_cards(
+        ui,
+        255.0,
+        |ui| {
+            heading(ui, l.pick("Процессор хоста", "Host CPU"), "");
+            let percent = host.cpu_percent;
+            ui.label(
+                RichText::new(
+                    percent
+                        .map(|v| format!("{v:.1}%"))
+                        .unwrap_or_else(|| "—".into()),
+                )
+                .size(26.0)
+                .strong()
+                .color(percent.map(load_color).unwrap_or(MUTED)),
+            )
+            .on_hover_text(l.pick(
+                "Общая загрузка всех логических процессоров.",
+                "Total load across all logical processors.",
+            ));
+            if let Some(v) = percent {
+                usage_bar(ui, v / 100.0, load_color(v));
+            }
+            count(
+                ui,
+                l.pick("Логических ядер", "Logical processors"),
+                u64::from(host.logical_cpus),
+                false,
+                "",
+            );
+        },
+        |ui| {
+            heading(ui, l.pick("Оперативная память", "Host memory"), "");
+            if let Some(used) = host.memory_used_percent() {
+                ui.label(
+                    RichText::new(format!("{used:.1}%"))
+                        .size(26.0)
+                        .strong()
+                        .color(load_color(used)),
+                );
+                usage_bar(ui, used / 100.0, load_color(used));
+                value(
+                    ui,
+                    l.pick("Занято / всего", "Used / total"),
+                    &format!(
+                        "{} / {}",
+                        fmt_gib(l, host.memory_used_bytes()),
+                        fmt_gib(l, host.memory_total_bytes)
+                    ),
+                    "",
+                );
+                value(
+                    ui,
+                    l.pick("Свободно", "Available"),
+                    &fmt_gib(l, host.memory_available_bytes),
+                    "",
+                );
+            } else {
+                no_data(ui, l);
+            }
+        },
+    );
+    if let Some(err) = &host.error {
+        ui.label(RichText::new(i18n::localize_message(l, err)).color(WARNING));
     }
+}
+
+fn receiver_slots(ui: &mut egui::Ui, ctx: &mut PageContext<'_>, data: &MonitorData) {
+    let l = ctx.lang;
+    let lease_allowed = ctx.state.diag.capabilities.lease_allowed();
+    let hw_busy = ctx.state.hw.busy;
+    card(ui, |ui| {
+        heading(
+            ui,
+            l.pick("Подключённые приёмники", "Receivers"),
+            l.pick(
+                "Выбор здесь меняет только наблюдаемый слот.",
+                "Selecting here changes the monitored slot only.",
+            ),
+        );
+        if data.slots.is_empty() {
+            ui.label(
+                RichText::new(l.pick(
+                    "Служба не обнаружила приёмников.",
+                    "The service has not found any receivers.",
+                ))
+                .color(MUTED),
+            );
+            return;
+        }
+        let current = ctx.state.monitor.selected_slot;
+        for slot in &data.slots {
+            ui.push_id(slot.slot_id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let is_selected = current == Some(slot.slot_id)
+                        || (current.is_none() && data.snapshot.as_ref().is_some_and(|s| s.slot_id == slot.slot_id));
+                    if ui.add_enabled(!ctx.state.monitor.busy && slot.present,
+                        egui::Button::selectable(is_selected, format!("{} {}", l.pick("Слот", "Slot"), slot.slot_id))).clicked()
+                    {
+                        ctx.state.monitor.selected_slot = Some(slot.slot_id);
+                        ctx.state.monitor.reset_history();
+                        if ctx.state.hw.lease_id.is_none() && !hw_busy {
+                            ctx.state.hw.select_slot(slot.slot_id, slot.generation);
+                        }
+                        ctx.refresh_monitor();
+                    }
+                    ui.label(RichText::new(format!("{} · {}", slot.model, slot.serial)).strong());
+                    badge(ui, i18n::owner_label(l, slot.owner_kind), TEXT, SURFACE_2);
+                    if slot.stream_state {
+                        badge(ui, l.pick("Приём", "Receiving"), SUCCESS, SUCCESS_BG);
+                    } else if !slot.present {
+                        badge(ui, l.pick("Не подключён", "Disconnected"), WARNING, WARNING_BG);
+                    }
+                });
+                value(ui, l.pick("Поколение / модель платы", "Generation / hardware"),
+                    &format!("{} / hwVer {}", slot.generation, slot.hw_ver),
+                    l.pick("Поколение меняется при смене состояния слота и защищает от устаревших команд.", "The generation changes with slot state and protects against stale requests."));
+                if slot.owner_pid != 0 {
+                    value(ui, l.pick("PID владельца", "Owner PID"), &slot.owner_pid.to_string(), "");
+                }
+                if slot.lease_id != 0 {
+                    value(ui, l.pick("Аренда", "Lease"), &slot.lease_id.to_string(), "");
+                }
+            });
+            ui.separator();
+        }
+
+        // Monitoring remains fully functional when another application owns the receiver.
+        let observed_active = data.snapshot.as_ref().is_some_and(|s| s.streaming)
+            || active_slot(Some(data), current).is_some_and(|s| s.stream_state);
+        if observed_active {
+            ui.label(
+                RichText::new(l.pick(
+                    "Просмотр активного потока доступен без аренды.",
+                    "The active stream can be monitored without a lease.",
+                ))
+                .color(ACCENT_TEXT),
+            );
+        }
+        egui::CollapsingHeader::new(l.pick("Диагностическая аренда (L3)", "Diagnostic lease (L3)"))
+            .id_salt("lease_controls")
+            .default_open(ctx.state.hw.lease_id.is_some())
+            .show(ui, |ui| {
+                let current_lease = ctx.state.hw.lease_id;
+                if !lease_allowed && current_lease.is_none() {
+                    ui.label(RichText::new(l.pick("Аренда предназначена для прямого доступа к оборудованию и требует запуска панели от имени администратора. Для просмотра она не нужна.", "A lease is for direct hardware access and requires an administrator. It is not required for monitoring.")).color(MUTED).size(12.0));
+                    return;
+                }
+                let selected = ctx.state.hw.slot_id;
+                ui.add_enabled_ui(current_lease.is_none() && !hw_busy, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(l.pick("Слот", "Slot"));
+                        egui::ComboBox::from_id_salt("lease_slot").width(145.0)
+                            .selected_text(format!("{} {selected}", l.pick("слот", "slot")))
+                            .show_ui(ui, |ui| {
+                                for slot in &data.slots {
+                                    if ui.selectable_label(ctx.state.hw.slot_id == slot.slot_id,
+                                        format!("{} ({})", slot.slot_id, slot.serial)).clicked() {
+                                        ctx.state.hw.select_slot(slot.slot_id, slot.generation);
+                                    }
+                                }
+                            });
+                        ui.label(l.pick("TTL, мс", "TTL, ms"));
+                        ui.add(egui::DragValue::new(&mut ctx.state.hw.lease_ttl_ms).range(0..=300000))
+                            .on_hover_text(l.pick("0 — 60 с по умолчанию. Максимум 300 с.", "0 uses 60 s by default. Maximum 300 s."));
+                    });
+                    value(ui, l.pick("Поколение", "Generation"), &ctx.state.hw.generation.to_string(),
+                        l.pick("Автоматически синхронизируется со службой.", "Automatically synchronized with the service."));
+                });
+                let lease_slot = data.slots.iter().find(|s| s.slot_id == ctx.state.hw.slot_id);
+                let free = lease_slot.is_some_and(SlotView::lease_available);
+                action_row(ui, |ui| {
+                    if btn_primary(ui, l.pick("Взять аренду", "Acquire lease"),
+                        lease_allowed && !hw_busy && free && current_lease.is_none(),
+                        l.pick("Аренда доступна только на свободном слоте.", "A lease requires an idle slot."))
+                    {
+                        let request = DiagRequest::LeaseAcquire {
+                            slot_id: ctx.state.hw.slot_id,
+                            generation: ctx.state.hw.generation,
+                            ttl_ms: ctx.state.hw.lease_ttl_ms,
+                        };
+                        if ctx.state.hw.begin() { ctx.diag_request(request); }
+                    }
+                    if let Some(id) = current_lease {
+                        if btn_danger(ui, l.pick("Освободить аренду", "Release lease"), !hw_busy,
+                            l.pick("Досрочно завершить аренду этого подключения.", "Release this connection's lease.")) && ctx.state.hw.begin() {
+                            ctx.diag_request(DiagRequest::LeaseRelease { lease_id: id });
+                        }
+                    }
+                });
+                if let Some(id) = current_lease {
+                    badge(ui, &format!("{} {id} · TTL {} ms", l.pick("Аренда", "Lease"), ctx.state.hw.lease_ttl_actual.unwrap_or(0)), SUCCESS, SUCCESS_BG);
+                } else if !free {
+                    ui.label(RichText::new(l.pick("Слот занят или недоступен. Аренда отключена; просмотр остаётся доступным.", "The slot is busy or unavailable. Leasing is disabled; monitoring remains available.")).size(11.5).color(MUTED));
+                }
+            });
+    });
+}
+
+fn agc_label(l: Language, mode: u8) -> String {
+    match mode {
+        0 => l.pick("Выкл.", "Off").into(),
+        1 => l.pick("100 Гц", "100 Hz").into(),
+        2 => l.pick("50 Гц", "50 Hz").into(),
+        3 => l.pick("5 Гц", "5 Hz").into(),
+        4 => l.pick("Пользовательская", "Custom").into(),
+        v => format!("{} {v}", l.pick("Код", "Code")),
+    }
+}
+
+fn lo_label(l: Language, mode: u8) -> String {
+    match mode {
+        0 => "—".into(),
+        1 => l.pick("Авто", "Auto").into(),
+        2..=4 => i18n::fmt_hz(l, f64::from(120 + (mode - 2) * 24) * 1e6),
+        v => format!("{} {v}", l.pick("Код", "Code")),
+    }
+}
+
+fn receiver_params(ui: &mut egui::Ui, l: Language, snap: &DeviceView) {
+    card(ui, |ui| {
+        heading(
+            ui,
+            l.pick("Радиотракт", "RF path"),
+            l.pick(
+                "Фактические настройки службы для выбранного слота.",
+                "Current service settings for the selected slot.",
+            ),
+        );
+        if !has(snap, section::PARAMS) || !snap.params.valid {
+            no_data(ui, l);
+            return;
+        }
+        let p = &snap.params;
+        let adsb = match p.adsb_mode {
+            Some(0) => l.pick("С децимацией", "With decimation").to_string(),
+            Some(1) => l.pick("ФНЧ без децимации", "LPF without decimation").into(),
+            Some(2) => l.pick("ППФ 2 МГц", "BPF 2 MHz").into(),
+            Some(3) => l.pick("ППФ 3 МГц", "BPF 3 MHz").into(),
+            Some(code) => code.to_string(),
+            None => "—".into(),
+        };
+        two_columns(
+            ui,
+            295.0,
+            |ui| {
+                separator(ui, l.pick("Частоты и полоса", "Frequencies & bandwidth"));
+                value(
+                    ui,
+                    l.pick("Центр RF", "RF center"),
+                    &i18n::fmt_hz(l, p.rf_hz),
+                    l.pick(
+                        "Аппаратный центр; VFO приложения может быть смещён.",
+                        "Hardware center; application VFO may be offset.",
+                    ),
+                );
+                value(
+                    ui,
+                    l.pick("Дискретизация задана", "Configured sample rate"),
+                    &format!("{:.3} {}", p.fs_hz / 1e6, l.pick("Мвыб/с", "MS/s")),
+                    "",
+                );
+                value(
+                    ui,
+                    l.pick("Полоса", "Bandwidth"),
+                    &if p.bw_type == 0 {
+                        "—".into()
+                    } else {
+                        i18n::fmt_hz(l, f64::from(p.bw_type) * 1000.0)
+                    },
+                    "",
+                );
+                value(
+                    ui,
+                    l.pick("Промежуточная частота", "Intermediate frequency"),
+                    &if p.if_type == 0 {
+                        "Zero IF".into()
+                    } else if p.if_type == u32::MAX {
+                        "—".into()
+                    } else {
+                        i18n::fmt_hz(l, f64::from(p.if_type) * 1000.0)
+                    },
+                    "",
+                );
+                value(
+                    ui,
+                    l.pick("Гетеродин", "Local oscillator"),
+                    &lo_label(l, p.lo_mode),
+                    "",
+                );
+                value(
+                    ui,
+                    l.pick("Децимация", "Decimation"),
+                    &format!("×{}", p.decimation),
+                    "",
+                );
+            },
+            |ui| {
+                separator(ui, l.pick("Усиление и коррекция", "Gain & correction"));
+                value(
+                    ui,
+                    l.pick("Ослабление усиления", "Gain reduction"),
+                    &format!("{} {}", p.gain_gr_db, l.pick("дБ", "dB")),
+                    "",
+                );
+                count(
+                    ui,
+                    l.pick("Состояние LNA", "LNA state"),
+                    u64::from(p.lna_state),
+                    false,
+                    "",
+                );
+                value(ui, l.pick("АРУ", "AGC"), &agc_label(l, p.agc_mode), "");
+                value(
+                    ui,
+                    l.pick("Коррекция DC / IQ", "DC / IQ correction"),
+                    &format!("{} / {}", on_off(l, p.dc_enable), on_off(l, p.iq_enable)),
+                    "",
+                );
+                value(ui, l.pick("Режим ADS-B", "ADS-B mode"), &adsb, "");
+                value(
+                    ui,
+                    l.pick("Поправка частоты", "Frequency correction"),
+                    &p.ppm
+                        .map(|v| format!("{v:+.1} ppm"))
+                        .unwrap_or_else(|| "—".into()),
+                    "",
+                );
+            },
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            badge(ui, &format!("hwVer {}", snap.hw_ver), TEXT, SURFACE_2);
+            badge(
+                ui,
+                &format!("{} {}", l.pick("Состояние", "State"), snap.state),
+                TEXT,
+                SURFACE_2,
+            );
+            if snap.suspended {
+                badge(
+                    ui,
+                    l.pick("Приостановлен", "Suspended"),
+                    WARNING,
+                    WARNING_BG,
+                );
+            }
+            badge(
+                ui,
+                &format!(
+                    "{} {}",
+                    l.pick("Аренда", "Lease"),
+                    if snap.lease_id == 0 {
+                        "—".into()
+                    } else {
+                        snap.lease_id.to_string()
+                    }
+                ),
+                TEXT,
+                SURFACE_2,
+            );
+            badge(
+                ui,
+                &format!(
+                    "{} {}",
+                    l.pick("Разблокирован", "Unlocked"),
+                    yes_no(l, snap.unlock_active)
+                ),
+                TEXT,
+                SURFACE_2,
+            );
+        });
+    });
+}
+
+fn stream_counters(ui: &mut egui::Ui, l: Language, snap: &DeviceView) {
+    if !has(snap, section::DEVICE_STATS) {
+        card(ui, |ui| no_data(ui, l));
+        return;
+    }
+    let d = &snap.dstats;
+    two_cards(
+        ui,
+        280.0,
+        |ui| {
+            heading(
+                ui,
+                l.pick("Доставка данных", "Data delivery"),
+                l.pick("Накопленные счётчики сеанса", "Cumulative session counters"),
+            );
+            count(
+                ui,
+                l.pick("Получено блоков", "Blocks received"),
+                d.blocks,
+                false,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Передано приложению", "Blocks delivered"),
+                d.published,
+                false,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Потеряно блоков", "Blocks dropped"),
+                d.dropped,
+                true,
+                l.pick("Потери при переполнении очереди.", "Queue-overflow losses."),
+            );
+            count(
+                ui,
+                l.pick("Ошибки чтения", "Read errors"),
+                d.read_errors,
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Отброшено блоков", "Blocks discarded"),
+                d.discarded,
+                true,
+                l.pick(
+                    "Некорректные или лишние блоки.",
+                    "Invalid or redundant blocks.",
+                ),
+            );
+            count(
+                ui,
+                l.pick("Только заголовок", "Header only"),
+                d.header_only,
+                false,
+                l.pick("Блоки без полезных данных.", "Blocks without payload."),
+            );
+            count(
+                ui,
+                "HDR",
+                d.hdr_blocks,
+                false,
+                l.pick(
+                    "Блоки HDR; счётчик hdr_blocks.",
+                    "HDR blocks; hdr_blocks counter.",
+                ),
+            );
+            count(
+                ui,
+                l.pick("Сбросы HDR DSP", "HDR DSP resets"),
+                d.hdr_dsp_resets,
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Записи АРУ", "AGC writes"),
+                d.agc_writes,
+                false,
+                "",
+            );
+        },
+        |ui| {
+            heading(
+                ui,
+                l.pick("Непрерывность приёма", "Stream continuity"),
+                l.pick(
+                    "Разрывы и пропуски нумерации",
+                    "Discontinuities and sequence gaps",
+                ),
+            );
+            let missing_color = if d.gap_samples > 0 { WARNING } else { SUCCESS };
+            ui.label(
+                RichText::new(fmt_count(d.gap_samples))
+                    .size(26.0)
+                    .strong()
+                    .color(missing_color),
+            );
+            ui.label(
+                RichText::new(l.pick("Пропущено отсчётов за сеанс", "Missing samples in session"))
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+            count(
+                ui,
+                l.pick("Разрывы потока", "Stream gaps"),
+                d.gap_blocks,
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Разрывы заголовка", "Header gaps"),
+                d.header_gaps,
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Последний разрыв", "Last gap"),
+                d.last_gap,
+                false,
+                l.pick("Исходный счётчик last_gap.", "Raw last_gap counter."),
+            );
+            count(
+                ui,
+                l.pick("Максимальный разрыв, отсч.", "Largest gap, samples"),
+                d.max_gap_samples,
+                true,
+                "",
+            );
+        },
+    );
+}
+
+fn transport_and_dsp(ui: &mut egui::Ui, l: Language, snap: &DeviceView) {
+    two_cards(
+        ui,
+        295.0,
+        |ui| {
+            heading(ui, l.pick("USB-транспорт", "USB transport"), "");
+            if !has(snap, section::TRANSPORT_STATS) {
+                no_data(ui, l);
+                return;
+            }
+            let t = &snap.tstats;
+            badge(
+                ui,
+                &format!("{} · alt {}", mode_name(snap.stream_mode), snap.alt),
+                ACCENT_TEXT,
+                SURFACE_2,
+            );
+            ui.add_space(6.0);
+            count(
+                ui,
+                l.pick("Отправлено запросов", "Submitted transfers"),
+                t.submits,
+                false,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Завершено запросов", "Completed transfers"),
+                t.completions,
+                false,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Выведено из обработки", "Retired transfers"),
+                t.retired,
+                false,
+                "",
+            );
+            value(
+                ui,
+                l.pick("Макс. одновременно", "Max in flight"),
+                &t.max_in_flight.to_string(),
+                "",
+            );
+            separator(ui, l.pick("Передача и ошибки", "Transfer & faults"));
+            count(
+                ui,
+                l.pick("Накоплено байт в очереди", "Bytes queued total"),
+                t.bytes_queued,
+                false,
+                l.pick(
+                    "Накопительный счётчик, не текущий размер очереди.",
+                    "Cumulative counter, not current queue occupancy.",
+                ),
+            );
+            count(
+                ui,
+                l.pick("Потеряно байт", "Bytes dropped"),
+                t.bytes_dropped,
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Переполнения", "Overflows"),
+                t.overflows,
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Перевыравнивания", "Realignments"),
+                t.realignments,
+                true,
+                "",
+            );
+            egui::CollapsingHeader::new(l.pick("ISO-пакеты и ошибки", "ISO packets & errors"))
+            .id_salt("iso_details").default_open(snap.stream_mode != 1)
+            .show(ui, |ui| {
+                if snap.stream_mode == 1 {
+                    ui.label(RichText::new(l.pick("Сейчас используется Bulk; ISO-счётчики относятся к изохронной передаче.", "Bulk is active; ISO counters refer to isochronous transfers.")).size(11.5).color(MUTED));
+                }
+                count(ui, l.pick("Всего ISO-пакетов", "Total ISO packets"), t.iso_packets, false, "");
+                count(ui, l.pick("ISO с данными", "ISO packets with data"), t.iso_packets_with_data, false, "");
+                count(ui, l.pick("Пустые пакеты", "Empty packets"), t.iso_empty, false, "");
+                count(ui, l.pick("Короткие пакеты", "Short packets"), t.iso_short, false, "");
+                count(ui, l.pick("Ошибки пакетов", "Packet errors"), t.iso_errors, true, "");
+                count(ui, l.pick("Невыровненные пакеты", "Unaligned packets"), t.iso_unaligned, true, "");
+                count(ui, l.pick("Пропущено байт", "Bytes skipped"), t.iso_bytes_skipped, true, "");
+            });
+            egui::CollapsingHeader::new(l.pick("Коды завершения USB", "USB completion codes"))
+                .id_salt("usb_status")
+                .show(ui, |ui| {
+                    // Raw status indices preserve the wire representation across versions.
+                    for (i, n) in t.status_counts.iter().enumerate() {
+                        count(ui, &format!("{} {i}", l.pick("Код", "Code")), *n, false, "");
+                    }
+                });
+        },
+        |ui| {
+            heading(
+                ui,
+                l.pick("DSP и подавление помех", "DSP & interference suppression"),
+                "",
+            );
+            if has(snap, section::DSP_TIMING) {
+                let dsp = &snap.dsp;
+                if dsp.blocks == 0 {
+                    ui.label(RichText::new(l.pick("Профилирование DSP не собрало замеров. Чтение снимка не запускает профилирование.", "DSP profiling has no samples. Reading a snapshot does not start profiling.")).color(MUTED));
+                } else {
+                    count(
+                        ui,
+                        l.pick("Измерено блоков DSP", "Profiled DSP blocks"),
+                        dsp.blocks,
+                        false,
+                        l.pick(
+                            "Суммарные измерения по всем потокам службы.",
+                            "Aggregate profiling across service streams.",
+                        ),
+                    );
+                    let stages = [
+                        l.pick("Распаковка", "Unpack"),
+                        l.pick("Удаление DC", "DC removal"),
+                        l.pick("Мощность / АРУ", "Power / AGC"),
+                        l.pick("Преобразование частоты", "Down-conversion"),
+                        l.pick("Децимация", "Decimation"),
+                        l.pick("IQ-баланс", "IQ balance"),
+                    ];
+                    for (label, ns) in stages.into_iter().zip(dsp.ns) {
+                        let tip = format!(
+                            "{} {}",
+                            l.pick("Суммарное время, нс:", "Total time, ns:"),
+                            fmt_count(ns)
+                        );
+                        value(
+                            ui,
+                            label,
+                            &format!(
+                                "{:.2} {}",
+                                ns as f64 / dsp.blocks as f64 / 1000.0,
+                                l.pick("мкс/бл", "µs/block")
+                            ),
+                            &tip,
+                        );
+                    }
+                }
+            } else {
+                no_data(ui, l);
+            }
+            separator(ui, l.pick("Режекторные фильтры (Notch)", "Notch filters"));
+            if has(snap, section::NOTCH) {
+                let n = &snap.notch;
+                badge(
+                    ui,
+                    on_off(l, Some(n.enabled)),
+                    if n.enabled { SUCCESS } else { MUTED },
+                    if n.enabled { SUCCESS_BG } else { SURFACE_2 },
+                );
+                count(
+                    ui,
+                    l.pick("Абсолютных RF-линий", "Absolute RF lines"),
+                    u64::from(n.rf_count),
+                    false,
+                    "",
+                );
+                count(
+                    ui,
+                    l.pick("Относительных линий", "Offset lines"),
+                    u64::from(n.offsets_count),
+                    false,
+                    "",
+                );
+                value(
+                    ui,
+                    l.pick("Ширина подавления", "Notch bandwidth"),
+                    &format!("{:.0} {}", n.bandwidth_hz, l.pick("Гц", "Hz")),
+                    "",
+                );
+                count(
+                    ui,
+                    l.pick("Версия конфигурации", "Configuration epoch"),
+                    n.epoch,
+                    false,
+                    "",
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(l.pick(
+                        "Редактор фильтров доступен в настройках службы.",
+                        "Edit filter settings on the Service settings page.",
+                    ))
+                    .size(11.5)
+                    .color(MUTED),
+                );
+            } else {
+                no_data(ui, l);
+            }
+        },
+    );
+}
+
+fn firmware(ui: &mut egui::Ui, l: Language, snap: &DeviceView) {
+    if !has(snap, section::FWDIAG) || !snap.fw_info.valid {
+        card(ui, |ui| {
+            heading(ui, l.pick("FwDiag", "FwDiag"), "");
+            ui.label(
+                RichText::new(l.pick(
+                    "Информация о прошивке недоступна в текущем снимке.",
+                    "Firmware information is unavailable in this snapshot.",
+                ))
+                .color(MUTED),
+            );
+        });
+        return;
+    }
+    let fi = &snap.fw_info;
+    let d = &snap.dstats;
+    two_cards(
+        ui,
+        280.0,
+        |ui| {
+            heading(
+                ui,
+                l.pick("Версия и возможности", "Version & capabilities"),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Вариант / протокол", "Variant / protocol"),
+                &format!("{} / {}", fi.variant, fi.proto),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Версия платы (BCD)", "Board revision (BCD)"),
+                &format!("0x{:04X}", fi.bcd_device),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Маска возможностей", "Feature mask"),
+                &format!("0x{:04X}", fi.features),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Журнал: заполнено / ёмкость", "Log: used / capacity"),
+                &format!("{} / {}", fi.log_entries, fi.log_total),
+                "",
+            );
+            count(
+                ui,
+                l.pick("Макс. пакет команд", "Max batch commands"),
+                u64::from(fi.batch_max),
+                false,
+                "",
+            );
+            value(
+                ui,
+                l.pick("Адрес пакета команд", "Batch address"),
+                &format!("0x{:04X}", fi.batch_addr),
+                "",
+            );
+        },
+        |ui| {
+            heading(
+                ui,
+                l.pick("Диагностика во время приёма", "Reception diagnostics"),
+                l.pick(
+                    "Счётчики, которые служба собирает без прерывания потока",
+                    "Counters collected without interrupting reception",
+                ),
+            );
+            if !has(snap, section::DEVICE_STATS) || !d.fw_diag_valid {
+                no_data(ui, l);
+                return;
+            }
+            count(
+                ui,
+                l.pick("Опросов прошивки", "Firmware polls"),
+                d.fw_polls,
+                false,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Ошибок опроса", "Poll errors"),
+                d.fw_poll_errors,
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Последний код ошибки", "Last error code"),
+                u64::from(d.fw_last_error),
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Таймауты SPI", "SPI timeouts"),
+                u64::from(d.fw_spi_timeout),
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Остановки EP0", "EP0 stalls"),
+                u64::from(d.fw_ep0_stall),
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Неизвестные запросы", "Unknown requests"),
+                u64::from(d.fw_unknown_req),
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Ошибки EEPROM", "EEPROM errors"),
+                u64::from(d.fw_eeprom_err),
+                true,
+                "",
+            );
+            count(
+                ui,
+                l.pick("Недогрузки EP1", "EP1 underruns"),
+                u64::from(d.fw_ep1_underrun),
+                true,
+                "",
+            );
+            value(
+                ui,
+                l.pick("Флаги / EP1 TXCSR", "Flags / EP1 TXCSR"),
+                &format!("0x{:02X} / 0x{:02X}", d.fw_flags, d.fw_ep1_txcsr),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Reset / Suspend / Resume", "Reset / Suspend / Resume"),
+                &format!("{} / {} / {}", d.fw_reset, d.fw_suspend, d.fw_resume),
+                "",
+            );
+        },
+    );
+    ui.add_space(8.0);
+    card(ui, |ui| {
+        heading(
+            ui,
+            l.pick("Состояние микропрограммы", "Firmware internals"),
+            "",
+        );
+        if snap.streaming {
+            // The service intentionally skips direct FW_STATUS, FW_STATS and FW_LOG
+            // reads while streaming; zero-initialized POD fields are not measurements.
+            badge(
+                ui,
+                l.pick(
+                    "Доступно при остановленном потоке",
+                    "Available when reception is stopped",
+                ),
+                MUTED,
+                SURFACE_2,
+            );
+            ui.add_space(6.0);
+            ui.label(RichText::new(l.pick("Прямое чтение регистров и журнала прошивки во время приёма не выполняется. Доступные живые счётчики приведены выше.", "Direct firmware register and log reads are skipped during reception. Available live counters appear above.")).size(12.0).color(MUTED));
+            return;
+        }
+        if fi.features & fw_feature::INFO != 0 {
+            let fs = &snap.fw_status;
+            separator(ui, l.pick("USB-мост", "USB bridge"));
+            value(
+                ui,
+                l.pick(
+                    "Состояние / конфигурация / straps",
+                    "Status / configuration / straps",
+                ),
+                &format!("{} / {} / {}", fs.br_status, fs.cur_config, fs.br_straps),
+                "",
+            );
+            value(
+                ui,
+                l.pick("SPI RX / USB flags / alt", "SPI RX / USB flags / alt"),
+                &format!("{} / 0x{:02X} / {}", fs.br_spirx, fs.usb_flags, fs.cur_alt),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Состояние / источник EP0", "EP0 state / source"),
+                &format!("{} / {}", fs.ep0_state, fs.ep0_src),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Самотест / последняя ошибка", "Self-test / last error"),
+                &format!("0x{:02X} / {}", fs.self_test, fs.last_error),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Тени регистров GPIO", "GPIO register shadows"),
+                &format!("{:?}", fs.gpio_shadow),
+                "",
+            );
+            value(
+                ui,
+                l.pick("Тени АЦП / PLL", "ADC / PLL shadows"),
+                &format!("{:?}", fs.adcpll_shadow),
+                "",
+            );
+        }
+        if fi.features & fw_feature::STATS != 0 {
+            let ft = &snap.fw_stats;
+            separator(
+                ui,
+                l.pick("Счётчики и флаги прошивки", "Firmware counters & flags"),
+            );
+            two_columns(
+                ui,
+                270.0,
+                |ui| {
+                    count(ui, l.pick("Тики", "Ticks"), u64::from(ft.ticks), false, "");
+                    count(
+                        ui,
+                        l.pick("Запросы EP0 setup", "EP0 setup requests"),
+                        u64::from(ft.ep0_setup),
+                        false,
+                        "",
+                    );
+                    count(
+                        ui,
+                        l.pick("Vendor-запросы", "Vendor requests"),
+                        u64::from(ft.vendor_req),
+                        false,
+                        "",
+                    );
+                    count(
+                        ui,
+                        l.pick("Стандартные запросы", "Standard requests"),
+                        u64::from(ft.std_req),
+                        false,
+                        "",
+                    );
+                    value(
+                        ui,
+                        l.pick("Reset / Suspend / Resume", "Reset / Suspend / Resume"),
+                        &format!("{} / {} / {}", ft.reset, ft.suspend, ft.resume),
+                        "",
+                    );
+                    count(
+                        ui,
+                        l.pick("Макс. время USB ISR, мкс", "Max USB ISR, µs"),
+                        u64::from(ft.max_usb_isr),
+                        false,
+                        "",
+                    );
+                },
+                |ui| {
+                    count(
+                        ui,
+                        l.pick("Таймауты SPI", "SPI timeouts"),
+                        u64::from(ft.spi_timeout),
+                        true,
+                        "",
+                    );
+                    count(
+                        ui,
+                        l.pick("Остановки EP0", "EP0 stalls"),
+                        u64::from(ft.ep0_stall),
+                        true,
+                        "",
+                    );
+                    count(
+                        ui,
+                        l.pick("Неизвестные запросы", "Unknown requests"),
+                        u64::from(ft.unknown_req),
+                        true,
+                        "",
+                    );
+                    count(
+                        ui,
+                        l.pick("Ошибки EEPROM", "EEPROM errors"),
+                        u64::from(ft.eeprom_err),
+                        true,
+                        "",
+                    );
+                    count(
+                        ui,
+                        l.pick("Недогрузки EP1", "EP1 underruns"),
+                        u64::from(ft.ep1_underrun),
+                        true,
+                        "",
+                    );
+                    value(
+                        ui,
+                        l.pick("Ошибка / самотест", "Error / self-test"),
+                        &format!("{} / 0x{:02X}", ft.last_error, ft.self_test),
+                        "",
+                    );
+                    value(
+                        ui,
+                        l.pick("Флаги / EP1 TXCSR", "Flags / EP1 TXCSR"),
+                        &format!("0x{:02X} / 0x{:02X}", ft.flags, ft.ep1_txcsr),
+                        "",
+                    );
+                },
+            );
+        }
+        if fi.features & fw_feature::LOG != 0 {
+            egui::CollapsingHeader::new(l.pick("Журнал прошивки", "Firmware log"))
+                .id_salt("fw_log")
+                .show(ui, |ui| {
+                    value(
+                        ui,
+                        l.pick("Указатель / записи", "Head / entries"),
+                        &format!("{} / {}", snap.fw_log.head, snap.fw_log.entries.len()),
+                        "",
+                    );
+                    for entry in &snap.fw_log.entries {
+                        value(
+                            ui,
+                            &format!("{} {}", l.pick("Тик", "Tick"), entry.ticks),
+                            &format!(
+                                "kind={} code={} arg=0x{:04X}",
+                                entry.kind, entry.code, entry.arg
+                            ),
+                            "",
+                        );
+                    }
+                });
+        }
+    });
+}
+
+fn event_topic(l: Language, topic: u16) -> &'static str {
+    match topic {
+        0 => l.pick("Служба", "Service"),
+        1 => l.pick("Слот", "Slot"),
+        2 => l.pick("Приёмник", "Receiver"),
+        3 => l.pick("Оповещение", "Alert"),
+        4 => l.pick("Прошивка", "Firmware"),
+        5 => l.pick("Доступ", "Policy"),
+        6 => l.pick("Журнал", "Log"),
+        _ => l.pick("Неизвестно", "Unknown"),
+    }
+}
+
+fn service_events(ui: &mut egui::Ui, ctx: &PageContext<'_>) {
+    let l = ctx.lang;
+    let events = &ctx.state.events;
+    card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(l.pick("Последние события службы", "Recent service events"))
+                    .size(15.0)
+                    .strong(),
+            );
+            badge(
+                ui,
+                if events.subscribed {
+                    l.pick("Подписка активна", "Subscribed")
+                } else {
+                    l.pick("Нет подписки", "Not subscribed")
+                },
+                if events.subscribed { SUCCESS } else { MUTED },
+                if events.subscribed {
+                    SUCCESS_BG
+                } else {
+                    SURFACE_2
+                },
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{} {}",
+                    l.pick("Событий", "Events"),
+                    events.items.len()
+                ))
+                .size(11.5)
+                .color(MUTED),
+            );
+        });
+        ui.add_space(8.0);
+        if let Some(err) = &events.error {
+            warning_banner(ui, &i18n::localize_message(l, err));
+        }
+        if events.items.is_empty() {
+            ui.label(RichText::new(l.pick("Новых событий нет. Здесь появятся изменения состояния службы, устройства и предупреждения.", "No events yet. Service state, device changes and warnings appear here.")).color(MUTED));
+            return;
+        }
+        // Recent first; details wrap within the page rather than creating a nested
+        // horizontal console and another scroll trap.
+        for ev in events.items.iter().rev().take(30) {
+            ui.push_id(ev.seq, |ui| {
+                let (level, fg, bg) = match ev.severity {
+                    0 => (l.pick("Информация", "Info"), ACCENT_TEXT, SURFACE_2),
+                    1 => (l.pick("Предупреждение", "Warning"), WARNING, WARNING_BG),
+                    2 => (l.pick("Ошибка", "Error"), DANGER, DANGER_BG),
+                    _ => (l.pick("Неизвестно", "Unknown"), MUTED, SURFACE_2),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    badge(ui, level, fg, bg);
+                    ui.label(RichText::new(event_topic(l, ev.topic)).strong());
+                    ui.label(
+                        RichText::new(format!("#{}", ev.seq))
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                    if ev.slot_id != u16::MAX {
+                        ui.label(
+                            RichText::new(format!("{} {}", l.pick("слот", "slot"), ev.slot_id))
+                                .color(MUTED),
+                        );
+                    }
+                });
+                value(
+                    ui,
+                    l.pick("Код / поколение / флаги", "Code / generation / flags"),
+                    &format!("{} / {} / 0x{:X}", ev.code, ev.generation, ev.flags),
+                    "",
+                );
+                if ev.dropped_before {
+                    ui.label(
+                        RichText::new(l.pick(
+                            "Предшествующие события частично потеряны",
+                            "Some previous events were dropped",
+                        ))
+                        .color(WARNING),
+                    );
+                }
+                ui.separator();
+            });
+        }
+    });
 }
 
 pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
     let l = ctx.lang;
-    let diag = ctx.state.diag.clone();
-    let enhanced = diag.mode.is_enhanced();
-    let hw_busy = ctx.state.hw.busy;
-    let can_l3 = diag.capabilities.l3_allowed();
-    let lease_allowed = diag.capabilities.lease_allowed();
+    let enhanced = ctx.state.diag.mode.is_enhanced();
 
     if enhanced && ctx.state.monitor.auto_refresh_due() {
         ctx.refresh_monitor();
     }
 
-    egui::ScrollArea::vertical()
-        .id_salt("page-monitor")
-        .show(ui, |ui| {
-            let monitor_data = ctx.state.monitor.data.clone();
-            page_header(
+    let data = ctx.state.monitor.data.clone();
+    let snapshot = data.as_ref().and_then(|d| d.snapshot.as_ref());
+
+    // Keep navigation and actions available at every vertical position.
+    page_header(
+        ui,
+        l.pick("Мониторинг", "Monitoring"),
+        l.pick(
+            "Состояние приёма и диагностика RSP1",
+            "Reception state and RSP1 diagnostics",
+        ),
+        |ui| {
+            if btn_secondary(
                 ui,
-                l.pick("Мониторинг", "Monitoring"),
-                l.pick(
-                    "Текущий приём, загрузка транспорта и стабильность потока",
-                    "Live reception, transport load and stream stability",
-                ),
-                |ui| {
+                l.pick("Обновить", "Refresh"),
+                enhanced && !ctx.state.monitor.busy,
+                "",
+            ) {
+                ctx.refresh_monitor();
+            }
+            if let Some(data) = &data {
+                for (caption, ext) in [
+                    (l.pick("Экспорт CSV", "Export CSV"), "csv"),
+                    (l.pick("Экспорт JSON", "Export JSON"), "json"),
+                ] {
                     if btn_secondary(
                         ui,
-                        l.pick("Обновить", "Refresh"),
-                        enhanced,
-                        l.pick(
-                            "Запросить новый снимок состояния приёмника",
-                            "Request a fresh receiver snapshot",
-                        ),
+                        caption,
+                        data.snapshot.is_some(),
+                        l.pick("Сохранить текущий снимок.", "Save the current snapshot."),
                     ) {
-                        ctx.refresh_monitor();
+                        ctx.state.export_job = Some(ExportJob {
+                            prefix: "monitor".into(),
+                            ext: ext.into(),
+                            content: if ext == "csv" {
+                                panel_domain::diag::monitor_csv(data)
+                            } else {
+                                panel_domain::diag::monitor_json(data)
+                            },
+                        });
                     }
-                    if let Some(data) = &monitor_data {
-                        if btn_secondary(
-                            ui,
-                            l.pick("Экспорт CSV", "Export CSV"),
-                            data.snapshot.is_some(),
-                            l.pick(
-                                "Сохранить текущий снимок в файл CSV",
-                                "Save the current snapshot to a CSV file",
-                            ),
-                        ) {
-                            ctx.state.export_job = Some(panel_domain::state::ExportJob {
-                                prefix: "monitor".into(),
-                                ext: "csv".into(),
-                                content: panel_domain::diag::monitor_csv(data),
-                            });
-                        }
-                        if btn_secondary(
-                            ui,
-                            l.pick("Экспорт JSON", "Export JSON"),
-                            data.snapshot.is_some(),
-                            l.pick(
-                                "Сохранить текущий снимок в файл JSON",
-                                "Save the current snapshot to a JSON file",
-                            ),
-                        ) {
-                            ctx.state.export_job = Some(panel_domain::state::ExportJob {
-                                prefix: "monitor".into(),
-                                ext: "json".into(),
-                                content: panel_domain::diag::monitor_json(data),
-                            });
-                        }
-                    }
-                },
-            );
-
-            if !enhanced {
-                card(ui, |ui| {
-                    ui.label(
-                        RichText::new(l.pick(
-                            "Канал диагностики недоступен (базовый режим): снимки и показатели приёмника не отображаются.",
-                            "Diagnostics channel unavailable (basic mode): receiver snapshots and metrics are not shown.",
-                        ))
-                        .size(12.0)
-                        .color(MUTED),
-                    );
-                    if let Some(r) = &diag.reason {
-                        ui.label(RichText::new(r).size(11.5).color(MUTED))
-                            .on_hover_text(l.pick(
-                                "Причина работы канала диагностики в базовом режиме",
-                                "Why the diagnostics channel is in basic mode",
-                            ));
-                    }
-                });
-                return;
+                }
             }
+        },
+    );
 
-            if let Some(err) = &ctx.state.monitor.error {
-                warning_banner(
+    let sections = [
+        Section::Overview,
+        Section::Receiver,
+        Section::Transport,
+        Section::Firmware,
+        Section::Events,
+    ];
+    let mut jump = None;
+    if ui.available_width() >= 680.0 {
+        action_row(ui, |ui| {
+            for section in sections {
+                if btn_secondary(
                     ui,
-                    &l.fmt(
-                        || format!("Не удалось получить снимок: {err}"),
-                        || format!("Failed to load snapshot: {err}"),
-                    ),
-                );
-                ui.add_space(8.0);
+                    section.title(l),
+                    true,
+                    l.pick("Перейти к разделу", "Jump to section"),
+                ) {
+                    jump = Some(section);
+                }
             }
-
-            let host = ctx.state.service.host.clone();
-            let usb = {
-                let data = monitor_data.as_ref();
-                let slots = data.map(|d| d.slots.as_slice());
-                let snap = data.and_then(|d| d.snapshot.as_ref());
-                let selected = ctx.state.monitor.selected_slot;
-                let slot = slots.and_then(|slots| {
-                    selected
-                        .and_then(|id| slots.iter().find(|s| s.slot_id == id))
-                        .or_else(|| slots.first())
-                });
-                let slot_known = slots.is_some();
-                let devices_present = !ctx.state.devices.is_empty() || ctx.state.selected.is_some();
-                let slot_present =
-                    slots.is_some_and(|slots| slots.iter().any(|s| s.present || s.stream_state));
-                let present =
-                    slot_present || devices_present || snap.is_some_and(|s| s.streaming);
-                let known = slot_known || devices_present;
-                let stream_active = snap.is_some_and(|s| s.streaming)
-                    || slots.is_some_and(|slots| slots.iter().any(|s| s.stream_state));
-                let serial = snap
-                    .map(|s| s.serial.clone())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| slot.map(|s| s.serial.clone()).filter(|s| !s.is_empty()));
-                let has_transport =
-                    snap.is_some_and(|s| s.sections_mask & section::TRANSPORT_STATS != 0);
-                UsbSummary {
-                    known,
-                    present,
-                    stream_active,
-                    owner: slot.map(|s| s.owner_kind),
-                    serial,
-                    mode: snap.map(|s| s.stream_mode),
-                    alt: snap.map(|s| s.alt),
-                    iso_errors: has_transport.then(|| snap.map_or(0, |s| s.tstats.iso_errors)),
-                    overflows: has_transport.then(|| snap.map_or(0, |s| s.tstats.overflows)),
-                }
-            };
-
-            // The live dashboard does not require the panel to own the receiver.
-            let snapshot = monitor_data.as_ref().and_then(|d| d.snapshot.as_ref());
-            let latest = ctx.state.monitor.history.back();
-            card(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let (status, fg, bg) = if usb.stream_active {
-                        (l.pick("Приём активен", "Reception active"), SUCCESS, SUCCESS_BG)
-                    } else if usb.present {
-                        (l.pick("Приём остановлен", "Reception stopped"), MUTED, SURFACE_2)
-                    } else if usb.known {
-                        (l.pick("Приёмник не найден", "Receiver not found"), WARNING, WARNING_BG)
-                    } else {
-                        (l.pick("Ожидание данных", "Waiting for data"), MUTED, SURFACE_2)
-                    };
-                    badge(ui, status, fg, bg);
-                    if let Some(serial) = &usb.serial {
-                        ui.label(RichText::new(format!("RSP1  ·  {serial}")).size(14.0).strong().color(TEXT));
-                    }
-                    if let (Some(mode), Some(alt)) = (usb.mode, usb.alt) {
-                        ui.label(RichText::new(format!("{} / alt {alt}", if mode == 1 { "Bulk" } else { "ISO" })).color(ACCENT_TEXT));
-                    }
-                    if usb.owner == Some(panel_domain::diag::owner_kind::LEGACY) {
-                        ui.label(RichText::new(l.pick("управляется приложением", "controlled by application")).size(11.5).color(MUTED));
-                    } else if usb.owner == Some(panel_domain::diag::owner_kind::DIAG_LEASE) {
-                        ui.label(RichText::new(l.pick("диагностическая аренда", "diagnostic lease")).size(11.5).color(MUTED));
-                    }
-                });
-                ui.add_space(8.0);
-                let params = snapshot.filter(|s| s.params.valid).map(|s| &s.params);
-                let rf = params.map(|p| i18n::fmt_hz(l, p.rf_hz)).unwrap_or_else(|| "—".into());
-                let fs = params.map(|p| format!("{:.3} {}", p.fs_hz / 1e6, l.pick("Мвыб/с", "MS/s"))).unwrap_or_else(|| "—".into());
-                let throughput = latest.and_then(|p| p.transport_bytes_per_s)
-                    .map(|v| format!("{:.1} {}", v / 1e6, l.pick("МБ/с", "MB/s"))).unwrap_or_else(|| "—".into());
-                let published = latest.map(|p| format!("{:.0} {}", p.published_per_s, l.pick("бл/с", "blocks/s"))).unwrap_or_else(|| "—".into());
-                three_columns(ui, 185.0,
-                    |ui| receiver_tile(ui, l.pick("Центр RF", "RF center"), &rf, &fs,
-                        l.pick("Настроенная RF-частота и заданная частота дискретизации; не измеренная скорость.", "Configured RF center and sample rate; not measured throughput.")),
-                    |ui| receiver_tile(ui, l.pick("Скорость USB", "USB throughput"), &throughput, &published,
-                        l.pick("Прирост байтов USB-очереди и переданных приложению блоков между снимками.", "USB queue byte and consumer block rates between snapshots.")),
-                    |ui| {
-                        let gaps = snapshot.filter(|s| s.sections_mask & section::DEVICE_STATS != 0)
-                            .map(|s| fmt_count(s.dstats.gap_samples)).unwrap_or_else(|| "—".into());
-                        let delta = latest.map(|p| l.fmt(
-                            || format!("+{} за снимок", fmt_count(p.gap_samples_delta)),
-                            || format!("+{} per snapshot", fmt_count(p.gap_samples_delta)),
-                        )).unwrap_or_default();
-                        receiver_tile(ui, l.pick("Пропущено отсчётов", "Missing samples"), &gaps, &delta,
-                            l.pick("Накопленные пропуски отсчётов и прирост за последний интервал.", "Total missing samples and the increase over the latest interval."));
-                    },
-                );
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(s) = snapshot {
-                        if s.sections_mask & section::DEVICE_STATS != 0 {
-                            badge(ui, &format!("{} {}", l.pick("Ошибки чтения", "Read errors"), fmt_count(s.dstats.read_errors)),
-                                if s.dstats.read_errors > 0 { WARNING } else { TEXT },
-                                if s.dstats.read_errors > 0 { WARNING_BG } else { SURFACE_2 });
-                        }
-                    }
-                    if let Some(v) = usb.overflows {
-                        badge(ui, &format!("{} {}", l.pick("Переполнения", "Overflows"), fmt_count(v)),
-                            if v > 0 { WARNING } else { TEXT }, if v > 0 { WARNING_BG } else { SURFACE_2 });
-                    }
-                    if let Some(v) = host.cpu_percent {
-                        badge(ui, &format!("CPU {v:.1}%"), load_color(v), SURFACE_2);
-                    }
-                    if let Some(v) = host.memory_used_percent() {
-                        badge(ui, &format!("{} {v:.0}%", l.pick("ОЗУ", "RAM")), load_color(v), SURFACE_2);
-                    }
-                });
-            });
-            ui.add_space(12.0);
-
-            card(ui, |ui| {
-                let points = ctx.state.monitor.history.len();
-                card_header(
-                    ui,
-                    l.pick("Динамика потока", "Stream dynamics"),
-                    Some(l.pick(
-                        "Последние 120 снимков · обновление примерно раз в секунду",
-                        "Last 120 snapshots · refreshed approximately once per second",
-                    )),
-                    |ui| {
-                        badge(
-                            ui,
-                            &l.fmt(|| format!("точек {points}"), || format!("points {points}")),
-                            TEXT,
-                            SURFACE_2,
-                        );
-                    },
-                );
-                if ctx.state.monitor.history.is_empty() {
-                    ui.label(
-                        RichText::new(l.pick(
-                            "При активном потоке графики появятся через 2–3 секунды. Подойдёт любое приложение, использующее службу.",
-                            "Charts appear 2–3 seconds after reception starts in any application using the service.",
-                        ))
-                        .size(11.5)
-                        .color(MUTED),
-                    );
-                } else {
-                    let blocks = ctx.state.monitor.blocks_series();
-                    let published = ctx.state.monitor.published_series();
-                    let gaps = ctx.state.monitor.gap_series();
-                    let iso_err = ctx.state.monitor.iso_error_series();
-                    two_columns(
-                        ui,
-                        320.0,
-                        |ui| {
-                            spark_metric(ui, l, l.pick("Блоки в секунду", "Blocks per second"), l.pick("Скорость приёма блоков данных от приёмника", "Rate of data blocks received from the receiver"), &blocks, ACCENT, l.pick("бл/с", "blocks/s"));
-                            ui.add_space(8.0);
-                            spark_metric(ui, l, l.pick("Опубликовано в секунду", "Published per second"), l.pick("Скорость выдачи блоков приложению-потребителю", "Rate of blocks delivered to the consuming application"), &published, SUCCESS, l.pick("бл/с", "blocks/s"));
-                        },
-                        |ui| {
-                            spark_metric(ui, l, l.pick("Разрывы за снимок", "Gaps per snapshot"), l.pick("Прирост пропусков нумерации блоков между снимками", "Increase in block-numbering gaps between snapshots"), &gaps, WARNING, l.pick("шт/снимок", "per snapshot"));
-                            ui.add_space(8.0);
-                            spark_metric(ui, l, l.pick("Ошибки ISO за снимок", "ISO errors per snapshot"), l.pick("Прирост ошибок изохронных USB-пакетов между снимками", "Increase in isochronous USB packet errors between snapshots"), &iso_err, DANGER, l.pick("шт/снимок", "per snapshot"));
-                        },
-                    );
-                }
-            });
-            ui.add_space(12.0);
-
-            card(ui, |ui| {
-                card_header(
-                    ui,
-                    l.pick("Ресурсы и USB", "Host resources & USB"),
-                    Some(l.pick(
-                        "Загрузка процессора и памяти хоста, состояние USB-тракта RSP1",
-                        "Host CPU and memory load, RSP1 USB link state",
-                    )),
-                    |ui| {
-                        if host.error.is_some() {
-                            badge(
-                                ui,
-                                l.pick("частично", "partial"),
-                                WARNING,
-                                WARNING_BG,
-                            );
-                        }
-                    },
-                );
-                let cpu_tip = l.pick(
-                    "Загрузка всех логических процессоров по разнице счётчиков GetSystemTimes между опросами (~1 с). 100% — заняты все ядра.",
-                    "CPU load across all logical processors from GetSystemTimes counter deltas between polls (~1 s). 100% means all cores busy.",
-                );
-                let mem_tip = l.pick(
-                    "Физическая память хоста по GlobalMemoryStatusEx: занято, всего и свободно (без файла подкачки).",
-                    "Host physical memory via GlobalMemoryStatusEx: used, total and free (excluding the page file).",
-                );
-                let usb_tip = l.pick(
-                    "Состояние RSP1 на USB: присутствие (по слотам службы и проверке API), активность потока, режим интерфейса и счётчики ошибок транспорта.",
-                    "RSP1 USB state: presence (from service slots and API scan), stream activity, interface mode and transport error counters.",
-                );
-                three_columns(
-                    ui,
-                    240.0,
-                    |ui| {
-                        stat_tile(ui, |ui| {
-                            ui.label(
-                                RichText::new(l.pick("Процессор", "CPU"))
-                                    .size(12.0)
-                                    .color(MUTED),
-                            )
-                            .on_hover_text(cpu_tip);
-                            let cpu = host.cpu_percent;
-                            let cpu_text = cpu
-                                .map(|v| format!("{v:.1}%"))
-                                .unwrap_or_else(|| "—".to_string());
-                            ui.label(
-                                RichText::new(cpu_text)
-                                    .size(26.0)
-                                    .strong()
-                                    .color(if cpu.is_some() { TEXT } else { MUTED }),
-                            )
-                            .on_hover_text(cpu_tip);
-                            usage_bar(
-                                ui,
-                                cpu.unwrap_or(0.0) / 100.0,
-                                cpu.map(load_color).unwrap_or(SURFACE_2),
-                            );
-                            ui.add_space(4.0);
-                            if host.logical_cpus > 0 {
-                                ui.label(
-                                    RichText::new(l.fmt(
-                                        || format!(
-                                            "{} лог. ядер · интервал ~1 с",
-                                            host.logical_cpus
-                                        ),
-                                        || format!(
-                                            "{} logical cores · ~1 s interval",
-                                            host.logical_cpus
-                                        ),
-                                    ))
-                                    .size(11.0)
-                                    .color(MUTED),
-                                );
-                            }
-                            if cpu.is_none() && host.error.is_none() {
-                                ui.label(
-                                    RichText::new(l.pick(
-                                        "ожидание второго замера (~1 с)",
-                                        "waiting for the second sample (~1 s)",
-                                    ))
-                                    .size(11.0)
-                                    .color(MUTED),
-                                );
-                            }
-                            ui.add_space(2.0);
-                        });
-                    },
-                    |ui| {
-                        stat_tile(ui, |ui| {
-                            ui.label(
-                                RichText::new(l.pick("Память", "Memory"))
-                                    .size(12.0)
-                                    .color(MUTED),
-                            )
-                            .on_hover_text(mem_tip);
-                            let mem_pct = host.memory_used_percent();
-                            let mem_text = mem_pct
-                                .map(|v| format!("{v:.0}%"))
-                                .unwrap_or_else(|| "—".to_string());
-                            ui.label(
-                                RichText::new(mem_text)
-                                    .size(26.0)
-                                    .strong()
-                                    .color(if mem_pct.is_some() { TEXT } else { MUTED }),
-                            )
-                            .on_hover_text(mem_tip);
-                            usage_bar(
-                                ui,
-                                mem_pct.unwrap_or(0.0) / 100.0,
-                                mem_pct.map(load_color).unwrap_or(SURFACE_2),
-                            );
-                            ui.add_space(4.0);
-                            if host.memory_total_bytes > 0 {
-                                kv_block_t(
-                                    ui,
-                                    l.pick("Занято / всего", "Used / total"),
-                                    &format!(
-                                        "{} / {}",
-                                        fmt_gib(l, host.memory_used_bytes()),
-                                        fmt_gib(l, host.memory_total_bytes)
-                                    ),
-                                    "",
-                                );
-                                kv_block_t(
-                                    ui,
-                                    l.pick("Свободно", "Free"),
-                                    &fmt_gib(l, host.memory_available_bytes),
-                                    "",
-                                );
-                            } else if host.error.is_none() {
-                                ui.label(
-                                    RichText::new(l.pick(
-                                        "ожидание данных о памяти",
-                                        "waiting for memory data",
-                                    ))
-                                    .size(11.0)
-                                    .color(MUTED),
-                                );
-                            }
-                            ui.add_space(2.0);
-                        });
-                    },
-                    |ui| {
-                        stat_tile(ui, |ui| {
-                            ui.label(
-                                RichText::new(l.pick("USB (RSP1)", "USB (RSP1)"))
-                                    .size(12.0)
-                                    .color(MUTED),
-                            )
-                            .on_hover_text(usb_tip);
-                            let (usb_label, usb_fg, usb_bg) = if usb.stream_active {
-                                (
-                                    l.pick("поток активен", "stream active"),
-                                    SUCCESS,
-                                    SUCCESS_BG,
-                                )
-                            } else if usb.present {
-                                (
-                                    l.pick("подключён", "connected"),
-                                    ACCENT_TEXT,
-                                    ACCENT_BG,
-                                )
-                            } else if usb.known {
-                                (l.pick("не найден", "not found"), MUTED, SURFACE_2)
-                            } else {
-                                (l.pick("нет данных", "no data"), MUTED, SURFACE_2)
-                            };
-                            ui.horizontal_wrapped(|ui| {
-                                badge(ui, usb_label, usb_fg, usb_bg);
-                                if let Some(serial) = &usb.serial {
-                                    ui.label(
-                                        RichText::new(serial)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(MUTED),
-                                    );
-                                }
-                            });
-                            ui.add_space(4.0);
-                            if let Some(mode) = usb.mode {
-                                let mode_label = match mode {
-                                    0 => "ISO",
-                                    1 => "Bulk",
-                                    _ => "?",
-                                };
-                                kv_block_t(
-                                    ui,
-                                    l.pick("Режим / alt", "Mode / alt"),
-                                    &format!("{mode_label} · alt {}", usb.alt.unwrap_or(0)),
-                                    "",
-                                );
-                            }
-                            if usb.known && usb.present {
-                                if let Some(owner) = usb.owner {
-                                    kv_block_t(
-                                        ui,
-                                        l.pick("Владелец", "Owner"),
-                                        i18n::owner_label(l, owner),
-                                        "",
-                                    );
-                                }
-                            }
-                            if let Some(v) = usb.iso_errors {
-                                count_or_warn(ui, l.pick("Ошибки ISO", "ISO errors"), v, true, "");
-                            }
-                            if let Some(v) = usb.overflows {
-                                count_or_warn(
-                                    ui,
-                                    l.pick("Переполнения", "Overflows"),
-                                    v,
-                                    true,
-                                    "",
-                                );
-                            }
-                            ui.add_space(2.0);
-                        });
-                    },
-                );
-                if let Some(err) = &host.error {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(l.fmt(
-                            || format!("Часть показателей хоста недоступна: {err}"),
-                            || format!("Some host metrics are unavailable: {err}"),
-                        ))
-                        .size(11.0)
-                        .color(WARNING),
-                    );
-                }
-            });
-            ui.add_space(12.0);
-
-            let Some(data) = monitor_data else {
-                return;
-            };
-
-            card(ui, |ui| {
-                card_header(
-                    ui,
-                    l.pick("Слоты", "Slots"),
-                    Some(l.pick(
-                        "Приёмники, зарегистрированные в службе: владелец, аренда и поколение",
-                        "Receivers registered in the service: owner, lease and generation",
-                    )),
-                    |ui| {
-                        if !data.slots.is_empty() {
-                            let cur = ctx
-                                .state
-                                .monitor
-                                .selected_slot
-                                .unwrap_or(data.slots[0].slot_id);
-                            egui::ComboBox::from_id_salt("mon_slot")
-                                .width(170.0)
-                                .selected_text(format!("{} {cur}", l.pick("слот", "slot")))
-                                .show_ui(ui, |ui| {
-                                    for s in &data.slots {
-                                        if ui
-                                            .selectable_value(
-                                                &mut ctx.state.monitor.selected_slot,
-                                                Some(s.slot_id),
-                                                format!("{} ({})", s.slot_id, s.serial),
-                                            )
-                                            .changed()
-                                        {
-                                            ctx.state.hw.select_slot(s.slot_id, s.generation);
-                                            let _ = ctx.diag_tx.send(
-                                                panel_domain::messages::DiagCmd::Request(
-                                                    DiagRequest::Monitor {
-                                                        slot_id: Some(s.slot_id),
-                                                    },
-                                                ),
-                                            );
-                                        }
-                                    }
-                                })
-                                .response
-                                .on_hover_text(l.pick(
-                                    "Выберите приёмник (слот), если в службе их несколько",
-                                    "Choose a receiver (slot) when more than one is registered",
-                                ));
-                        }
-                    },
-                );
-                for s in &data.slots {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("{} {}", l.pick("слот", "slot"), s.slot_id))
-                                .size(12.5)
-                                .strong()
-                                .color(TEXT),
-                        )
-                        .on_hover_text(l.pick(
-                            "Номер устройства в службе (обычно 0)",
-                            "Device number in the service (usually 0)",
-                        ));
-                        ui.label(
-                            RichText::new(s.serial.to_string())
-                                .monospace()
-                                .size(12.0)
-                                .color(MUTED),
-                        );
-                        badge(ui, i18n::owner_label(l, s.owner_kind), TEXT, SURFACE_2);
-                        if s.stream_state {
-                            badge(ui, l.pick("поток", "stream"), SUCCESS, SUCCESS_BG);
-                        }
-                        if s.lease_id != 0 {
-                            badge(
-                                ui,
-                                &l.fmt(
-                                    || format!("аренда {}", s.lease_id),
-                                    || format!("lease {}", s.lease_id),
-                                ),
-                                TEXT,
-                                SURFACE_2,
-                            );
-                        }
-                    });
-                    ui.label(
-                        RichText::new(format!(
-                            "{} hwVer={} · {} {}",
-                            l.pick("плата", "board"),
-                            s.hw_ver,
-                            l.pick("поколение", "generation"),
-                            s.generation
-                        ))
-                        .size(11.5)
-                        .color(MUTED),
-                    )
-                    .on_hover_text(l.pick(
-                        "Поколение увеличивается при смене владельца; устаревшие команды отклоняются",
-                        "Generation increments on owner change; stale commands are rejected",
-                    ));
-                    ui.add_space(4.0);
-                }
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                let fw = ((ui.available_width() - 32.0) / 3.0).clamp(150.0, 260.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 16.0;
-                    field_w(
-                        ui,
-                        fw,
-                        l.pick("Слот для аренды", "Lease slot"),
-                        l.pick(
-                            "Слот, на котором панель может взять эксклюзивную аренду (L3)",
-                            "Slot on which the panel may acquire an exclusive lease (L3)",
-                        ),
-                        |ui| {
-                            if data.slots.is_empty() {
-                                ui.add_sized(
-                                    [fw, 30.0],
-                                    egui::DragValue::new(&mut ctx.state.hw.slot_id).range(0..=15),
-                                );
-                            } else {
-                                egui::ComboBox::from_id_salt("mon_lease_slot")
-                                    .width(fw)
-                                    .selected_text(format!(
-                                        "{} {}",
-                                        l.pick("слот", "slot"),
-                                        ctx.state.hw.slot_id
-                                    ))
-                                    .show_ui(ui, |ui| {
-                                        for s in &data.slots {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut ctx.state.hw.slot_id,
-                                                    s.slot_id,
-                                                    format!(
-                                                        "{} ({}) gen={}",
-                                                        s.slot_id, s.serial, s.generation
-                                                    ),
-                                                )
-                                                .changed()
-                                            {
-                                                ctx.state.hw.select_slot(s.slot_id, s.generation);
-                                                ctx.state.monitor.selected_slot = Some(s.slot_id);
-                                            }
-                                        }
-                                    });
-                            }
-                        },
-                    );
-                    field_w(
-                        ui,
-                        fw,
-                        l.pick("Поколение", "Generation"),
-                        l.pick(
-                            "Счётчик изменений слота: защищает от команд с устаревшими данными",
-                            "Slot change counter: rejects commands based on stale state",
-                        ),
-                        |ui| {
-                            ui.add_sized(
-                                [fw, 30.0],
-                                egui::DragValue::new(&mut ctx.state.hw.generation),
-                            );
-                        },
-                    );
-                    field_w(
-                        ui,
-                        fw,
-                        l.pick("TTL, мс", "TTL, ms"),
-                        l.pick(
-                            "Время до автоматического окончания аренды. 0 — по умолчанию (60 с)",
-                            "Time until automatic expiry. 0 uses the default (60 s)",
-                        ),
-                        |ui| {
-                            ui.add_sized(
-                                [fw, 30.0],
-                                egui::DragValue::new(&mut ctx.state.hw.lease_ttl_ms)
-                                    .range(0..=300000),
-                            );
-                        },
-                    );
-                });
-                ui.add_space(8.0);
-                let lease_slot = data
-                    .slots
-                    .iter()
-                    .find(|s| s.slot_id == ctx.state.hw.slot_id);
-                let slot_busy = lease_slot.is_some_and(|s| !s.lease_available());
-                action_row(ui, |ui| {
-                    if btn_primary(
-                        ui,
-                        l.pick("Взять аренду", "Acquire lease"),
-                        lease_allowed && !hw_busy && !slot_busy,
-                        if slot_busy {
-                            l.pick(
-                                "Слот занят другим приложением, потоком или арендой — аренда недоступна",
-                                "The slot is busy with another application, stream or lease — lease unavailable",
-                            )
-                        } else {
-                            l.pick(
-                                "Заблокировать слот для других приложений и получить право управлять оборудованием",
-                                "Reserve the slot and gain permission to control the hardware",
-                            )
-                        },
-                    ) {
-                        let req = DiagRequest::LeaseAcquire {
-                            slot_id: ctx.state.hw.slot_id,
-                            generation: ctx.state.hw.generation,
-                            ttl_ms: ctx.state.hw.lease_ttl_ms,
-                        };
-                        if ctx.state.hw.begin() {
-                            ctx.diag_request(req);
-                        }
-                    }
-                    if let Some(id) = ctx.state.hw.lease_id {
-                        if btn_danger(
-                            ui,
-                            l.pick("Освободить аренду", "Release lease"),
-                            !hw_busy,
-                            l.pick("Досрочно освободить слот", "Release the slot early"),
-                        ) {
-                            let req = DiagRequest::LeaseRelease { lease_id: id };
-                            if ctx.state.hw.begin() {
-                                ctx.diag_request(req);
-                            }
-                        }
-                    }
-                    if btn_secondary(
-                        ui,
-                        l.pick("Обновить слоты", "Refresh slots"),
-                        true,
-                        l.pick(
-                            "Перечитать список слотов, владельцев и поколений",
-                            "Reload slots, owners and generations",
-                        ),
-                    ) {
-                        ctx.refresh_monitor();
-                    }
-                });
-                if let Some(id) = ctx.state.hw.lease_id {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(l.fmt(
-                            || {
-                                format!(
-                                    "аренда {id} (TTL {} мс)",
-                                    ctx.state.hw.lease_ttl_actual.unwrap_or(0)
-                                )
-                            },
-                            || {
-                                format!(
-                                    "lease {id} (TTL {} ms)",
-                                    ctx.state.hw.lease_ttl_actual.unwrap_or(0)
-                                )
-                            },
-                        ))
-                        .size(11.5)
-                        .color(SUCCESS),
-                    );
-                }
-                if slot_busy && ctx.state.hw.lease_id.is_none() {
-                    ui.add_space(8.0);
-                    warning_banner(
-                        ui,
-                        l.pick(
-                            "Слот занят (поток другого приложения или активная аренда) — сначала освободите приёмник.",
-                            "The slot is busy (another application's stream or an active lease) — free the receiver first.",
-                        ),
-                    );
-                } else if !can_l3 {
-                    ui.add_space(8.0);
-                    warning_banner(
-                        ui,
-                        l.pick(
-                            "Для аренды требуется L3. Перезапустите панель от имени администратора.",
-                            "Lease requires L3. Restart the panel as administrator.",
-                        ),
-                    );
-                }
-                if data.slots.is_empty() {
-                    ui.label(
-                        RichText::new(l.pick("устройства не найдены", "no devices found"))
-                            .size(12.0)
-                            .color(MUTED),
-                    );
-                }
-            });
-            ui.add_space(12.0);
-
-            let Some(snap) = data.snapshot.clone() else {
-                card(ui, |ui| {
-                    ui.label(
-                        RichText::new(l.pick(
-                            "Нет владельца слота (legacy-выбор или аренда) — снимок приёмника недоступен.",
-                            "No slot owner (legacy selection or lease) — receiver snapshot is unavailable.",
-                        ))
-                        .size(12.0)
-                        .color(MUTED),
-                    );
-                });
-                return;
-            };
-
-            card(ui, |ui| {
-                card_header(
-                    ui,
-                    l.pick("Приёмник", "Receiver"),
-                    Some(l.pick(
-                        "Идентификация RSP1, состояние потока и параметры радиотракта из снимка службы",
-                        "RSP1 identity, stream state and RF path parameters from the service snapshot",
-                    )),
-                    |ui| {
-                        if snap.suspended {
-                            badge(ui, l.pick("приостановлен", "suspended"), WARNING, WARNING_BG);
-                        } else if snap.streaming {
-                            badge(ui, l.pick("поток активен", "stream active"), SUCCESS, SUCCESS_BG);
-                        } else {
-                            badge(ui, l.pick("поток остановлен", "stream stopped"), MUTED, SURFACE_2);
-                        }
-                    },
-                );
-                let identity_tip = l.pick(
-                    "RSP1: серийный номер, слот и поколение для защиты от устаревших команд; state/alt/mode — коды состояния слота и USB-режима; владелец — аренда и разблокировка.",
-                    "RSP1: serial number, slot and generation guarding against stale commands; state/alt/mode are slot-state and USB-mode codes; owner shows lease and unlock.",
-                );
-                let owner_text = l.fmt(
-                    || {
-                        format!(
-                            "аренда {} · разблокировка {}",
-                            if snap.lease_id == 0 {
-                                "нет".to_string()
-                            } else {
-                                snap.lease_id.to_string()
-                            },
-                            if snap.unlock_active { "да" } else { "нет" }
-                        )
-                    },
-                    || {
-                        format!(
-                            "lease {} · unlock {}",
-                            if snap.lease_id == 0 {
-                                "none".to_string()
-                            } else {
-                                snap.lease_id.to_string()
-                            },
-                            if snap.unlock_active { "yes" } else { "no" }
-                        )
-                    },
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("RSP1 · {}", snap.serial))
-                            .size(16.0)
-                            .strong()
-                            .color(TEXT),
-                    )
-                    .on_hover_text(identity_tip);
-                    badge(
-                        ui,
-                        &l.fmt(
-                            || format!("слот {} · поколение {}", snap.slot_id, snap.generation),
-                            || format!("slot {} · generation {}", snap.slot_id, snap.generation),
-                        ),
-                        TEXT,
-                        SURFACE_2,
-                    );
-                    badge(ui, &format!("state {}", snap.state), TEXT, SURFACE_2);
-                    badge(ui, &format!("alt {}", snap.alt), TEXT, SURFACE_2);
-                    badge(ui, &format!("mode {}", snap.stream_mode), TEXT, SURFACE_2);
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(l.pick("Владелец", "Owner")).size(11.0).color(MUTED));
-                    ui.label(
-                        RichText::new(owner_text)
-                            .monospace()
-                            .size(11.5)
-                            .color(if snap.lease_id != 0 || snap.unlock_active {
-                                ACCENT_TEXT
-                            } else {
-                                TEXT
-                            }),
-                    );
-                });
-                hint_text(ui, identity_tip);
-                ui.add_space(10.0);
-                ui.add(egui::Separator::default().spacing(4.0));
-                ui.add_space(10.0);
-                let params_tip = l.pick(
-                    "Параметры текущей настройки радиотракта из снимка службы (секция PARAMS)",
-                    "Current RF path settings from the service snapshot (PARAMS section)",
-                );
-                ui.label(
-                    RichText::new(l.pick("Параметры радиотракта", "RF path parameters"))
-                        .size(11.5)
-                        .strong()
-                        .color(MUTED),
-                )
-                .on_hover_text(params_tip);
-                hint_text(ui, params_tip);
-                ui.add_space(8.0);
-                if snap.sections_mask & section::PARAMS != 0 {
-                    let p = &snap.params;
-                    let rf_tip = l.pick(
-                        "Аппаратная центральная частота настройки RSP (sdrplay_api rfFreq) и частота дискретизации. В SDR++ при свободной настройке (centerTuning=false) и VFO offset отображаемая там частота VFO смещена относительно центра — значение в панели при этом актуально.",
-                        "Hardware RF center of the RSP tuner (sdrplay_api rfFreq) and sample rate. With SDR++ free tuning (centerTuning=false) and a VFO offset, the VFO frequency shown there differs from the center; this panel value is still current.",
-                    );
-                    let bw_tip = l.pick(
-                        "Коды текущей полосы пропускания (bwType), промежуточной частоты (ifType) и режима гетеродина (loMode)",
-                        "Codes for the current bandwidth (bwType), intermediate frequency (ifType) and local-oscillator mode (loMode)",
-                    );
-                    let gain_tip = l.pick(
-                        "Ослабление усиления gRdB в дБ, состояние LNA, режим АРУ (0 — выкл.) и коэффициент децимации",
-                        "Gain reduction gRdB in dB, LNA state, AGC mode (0 — off) and decimation factor",
-                    );
-                    let corr_tip = l.pick(
-                        "Включены ли коррекция DC и IQ-баланс, режим ADS-B (0 — выкл.) и поправка частоты PPM; «—» означает отсутствие поля в снимке.",
-                        "Whether DC correction and IQ balance are on, the ADS-B mode (0 — off) and PPM frequency correction; “—” means the field is absent from the snapshot.",
-                    );
-                    let adsb_text = match p.adsb_mode {
-                        Some(0) => l.pick("с децимацией", "decimation").to_string(),
-                        Some(1) => l.pick("ФНЧ без децимации", "LPF, no decimation").to_string(),
-                        Some(2) => l.pick("ППФ 2 МГц", "BPF 2 MHz").to_string(),
-                        Some(3) => l.pick("ППФ 3 МГц", "BPF 3 MHz").to_string(),
-                        Some(v) => v.to_string(),
-                        None => "—".to_string(),
-                    };
-                    let ppm_text = p
-                        .ppm
-                        .map(|v| format!("{v:+.1} ppm"))
-                        .unwrap_or_else(|| "—".to_string());
-                    two_columns(
-                        ui,
-                        280.0,
-                        |ui| {
-                            receiver_tile(
-                                ui,
-                                l.pick("Центр RF", "RF center"),
-                                &i18n::fmt_hz(l, p.rf_hz),
-                                &l.fmt(
-                                    || format!("дискретизация {}", i18n::fmt_hz(l, p.fs_hz)),
-                                    || format!("sample rate {}", i18n::fmt_hz(l, p.fs_hz)),
-                                ),
-                                rf_tip,
-                            );
-                            ui.add_space(10.0);
-                            receiver_tile(
-                                ui,
-                                l.pick("Ослабление / LNA / АРУ", "Gain reduction / LNA / AGC"),
-                                &l.fmt(
-                                    || format!(
-                                        "{} дБ · LNA {} · АРУ {}",
-                                        p.gain_gr_db, p.lna_state, p.agc_mode
-                                    ),
-                                    || format!(
-                                        "{} dB · LNA {} · AGC {}",
-                                        p.gain_gr_db, p.lna_state, p.agc_mode
-                                    ),
-                                ),
-                                &l.fmt(
-                                    || format!("децимация {}", p.decimation),
-                                    || format!("decimation {}", p.decimation),
-                                ),
-                                gain_tip,
-                            );
-                        },
-                        |ui| {
-                            receiver_tile(
-                                ui,
-                                l.pick("Полоса / ПЧ / гетеродин", "Bandwidth / IF / LO"),
-                                &format!("BW {} · IF {} · LO {}", p.bw_type, p.if_type, p.lo_mode),
-                                l.pick("коды настройки", "configuration codes"),
-                                bw_tip,
-                            );
-                            ui.add_space(10.0);
-                            receiver_tile(
-                                ui,
-                                l.pick("Коррекции и ADS-B", "Corrections & ADS-B"),
-                                &l.fmt(
-                                    || {
-                                        format!(
-                                            "DC {} · IQ {}",
-                                            bool_state(l, p.dc_enable),
-                                            bool_state(l, p.iq_enable)
-                                        )
-                                    },
-                                    || {
-                                        format!(
-                                            "DC {} · IQ {}",
-                                            bool_state(l, p.dc_enable),
-                                            bool_state(l, p.iq_enable)
-                                        )
-                                    },
-                                ),
-                                &l.fmt(
-                                    || format!("ADS-B {} · {}", adsb_text, ppm_text),
-                                    || format!("ADS-B {} · {}", adsb_text, ppm_text),
-                                ),
-                                corr_tip,
-                            );
-                        },
-                    );
-                } else {
-                    ui.label(
-                        RichText::new(l.pick(
-                            "Параметры радиотракта отсутствуют в снимке.",
-                            "RF path parameters are absent from the snapshot.",
-                        ))
-                        .size(11.5)
-                        .color(MUTED),
-                    );
-                }
-            });
-            ui.add_space(12.0);
-
-            let snap_stats = snap.clone();
-            two_cards(
-                ui,
-                330.0,
-                |ui| {
-                        card_title(
-                            ui,
-                            l.pick("Счётчики потока", "Stream counters"),
-                            Some(l.pick(
-                                "Сколько данных принято и где могли быть потери (DeviceStats)",
-                                "How much data was received and where losses occurred (DeviceStats)",
-                            )),
-                        );
-                        let d = &snap_stats.dstats;
-                        count_row(ui, l.pick("Получено блоков", "Blocks received"), d.blocks, l.pick("Всего блоков данных, принятых от приёмника", "Total data blocks received from the receiver"));
-                        count_row(ui, l.pick("Опубликовано блоков", "Blocks published"), d.published, l.pick("Блоков, переданных приложению", "Blocks delivered to the application"));
-                        count_or_warn(ui, l.pick("Пропущено блоков", "Blocks dropped"), d.dropped, true, l.pick("Блоки, потерянные из-за перегрузки очереди", "Blocks lost due to queue overflow"));
-                        count_or_warn(ui, l.pick("Ошибки чтения", "Read errors"), d.read_errors, true, l.pick("Ошибки чтения данных из приёмника", "Errors while reading data from the receiver"));
-                        count_or_warn(ui, l.pick("Отброшено блоков", "Blocks discarded"), d.discarded, true, l.pick("Блоки, отброшенные как некорректные или лишние", "Blocks discarded as invalid or redundant"));
-                        count_row(ui, l.pick("Блоки с заголовком", "Header blocks"), d.hdr_blocks, l.pick("Блоки с заголовком служебных данных", "Blocks containing a header"));
-                        count_row(ui, l.pick("Сбросы заголовка (DSP)", "Header resets (DSP)"), d.hdr_dsp_resets, l.pick("Сколько раз DSP сбрасывала разбор заголовка", "Times DSP reset header parsing"));
-                        count_row(ui, l.pick("Только заголовок", "Header only"), d.header_only, l.pick("Блоки без полезных данных", "Blocks without payload data"));
-                        count_or_warn(ui, l.pick("Разрывы потока", "Stream gaps"), d.gap_blocks, true, l.pick("Пропуски в нумерации блоков: признак потери данных", "Gaps in block numbering: indicates data loss"));
-                        count_or_warn(ui, l.pick("Разрывы заголовка", "Header gaps"), d.header_gaps, true, l.pick("Пропуски в служебных заголовках", "Gaps in service headers"));
-                        count_row(ui, l.pick("Последний разрыв", "Last gap"), d.last_gap, l.pick("Размер последнего пропуска в блоках", "Size of the last gap in blocks"));
-                        count_row(ui, l.pick("Отсчётов в разрыве", "Gap samples"), d.gap_samples, l.pick("Сколько отсчётов пропущено в разрывах", "Samples missing in gaps"));
-                        count_row(ui, l.pick("Макс. разрыв, отсчётов", "Max gap, samples"), d.max_gap_samples, l.pick("Самый большой зафиксированный разрыв", "Largest recorded gap"));
-                        count_row(ui, l.pick("Записи АРУ", "AGC writes"), d.agc_writes, l.pick("Сколько раз АРУ изменяла усиление", "How many times AGC changed the gain"));
-                        if snap_stats.sections_mask & section::FWDIAG != 0 {
-                            ui.add_space(4.0);
-                            kv_row_t(ui, l.pick("Возможности прошивки", "Firmware features"), &format!("0x{:04x}", d.fw_features), l.pick("Биты функций прошивки", "Firmware feature bits"));
-                            kv_row_t(ui, l.pick("Вариант прошивки / BCD", "Firmware variant / BCD"), &format!("{} / 0x{:04x}", d.fw_variant, d.fw_bcd_device), l.pick("Тип прошивки и код версии платы", "Firmware variant and board revision code"));
-                            count_row(ui, l.pick("Опросы прошивки", "Firmware polls"), d.fw_polls, l.pick("Сколько раз служба опрашивала прошивку", "Times the service polled the firmware"));
-                            count_or_warn(ui, l.pick("Ошибки опроса прошивки", "Firmware poll errors"), d.fw_poll_errors, true, l.pick("Ошибки при опросе состояния прошивки", "Errors while polling firmware state"));
-                            let last_color = if d.fw_last_error != 0 { WARNING } else { TEXT };
-                            let last_val = d.fw_last_error.to_string();
-                            let last_tip = l.pick("Код последней ошибки прошивки (0 — нет ошибок)", "Last firmware error code (0 — no errors)");
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(l.pick("Последняя ошибка прошивки", "Last firmware error")).size(11.5).color(MUTED)).on_hover_text(last_tip);
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(last_val).monospace().size(11.5).color(last_color)).on_hover_text(last_tip);
-                                });
-                            });
-                            hint_text(ui, last_tip);
-                            count_or_warn(ui, l.pick("Таймауты SPI", "SPI timeouts"), u64::from(d.fw_spi_timeout), true, l.pick("Сбои обмена с прошивкой по SPI", "Firmware SPI communication faults"));
-                            count_or_warn(ui, l.pick("Остановки EP0", "EP0 stalls"), u64::from(d.fw_ep0_stall), true, l.pick("Остановки нулевой конечной точки USB", "USB endpoint 0 stalls"));
-                            count_or_warn(ui, l.pick("Неизвестные запросы", "Unknown requests"), u64::from(d.fw_unknown_req), true, l.pick("Неизвестные команды, полученные прошивкой", "Unknown commands received by firmware"));
-                            count_or_warn(ui, l.pick("Ошибки EEPROM", "EEPROM errors"), u64::from(d.fw_eeprom_err), true, l.pick("Ошибки доступа к памяти EEPROM", "EEPROM access errors"));
-                        } else {
-                            ui.label(
-                                RichText::new(l.pick(
-                                    "FwDiag недоступен: прошивка не поддерживает диагностику или нет доступа.",
-                                    "FwDiag unavailable: the firmware does not support diagnostics or access is denied.",
-                                ))
-                                .size(11.5)
-                                .color(MUTED),
-                            );
-                        }
-                },
-                |ui| {
-                        card_title(
-                            ui,
-                            l.pick("Транспорт и обработка сигнала", "Transport & signal processing"),
-                            Some(l.pick(
-                                "USB-транспорт, потери и время цифровой обработки (DSP)",
-                                "USB transport, losses and DSP timing",
-                            )),
-                        );
-                        let t = &snap_stats.tstats;
-                        let usb_tip = l.pick("Счётчики USB-передачи: запросы, байты, переполнения и пересинхронизация", "USB transfer counters: requests, bytes, overflows and resynchronisation");
-                        count_row(ui, l.pick("Отправки (submits)", "Submits"), t.submits, usb_tip);
-                        count_row(ui, l.pick("Завершения (completions)", "Completions"), t.completions, usb_tip);
-                        count_row(ui, l.pick("Выведено (retired)", "Retired"), t.retired, usb_tip);
-                        count_row(ui, l.pick("Байт в очереди", "Bytes queued"), t.bytes_queued, usb_tip);
-                        count_or_warn(ui, l.pick("Байт потеряно", "Bytes dropped"), t.bytes_dropped, true, usb_tip);
-                        count_or_warn(ui, l.pick("Переполнения (overflows)", "Overflows"), t.overflows, true, usb_tip);
-                        count_or_warn(ui, l.pick("Выравнивания (realignments)", "Realignments"), t.realignments, true, usb_tip);
-                        let iso_tip = l.pick("Счётчики пакетов изохронного USB-потока и ошибок в них", "Isochronous USB packet counters and errors");
-                        count_row(ui, l.pick("ISO-пакеты", "ISO packets"), t.iso_packets, iso_tip);
-                        count_row(ui, l.pick("ISO пустые", "ISO empty"), t.iso_empty, iso_tip);
-                        count_row(ui, l.pick("ISO короткие", "ISO short"), t.iso_short, iso_tip);
-                        count_or_warn(ui, l.pick("ISO ошибки", "ISO errors"), t.iso_errors, true, iso_tip);
-                        count_or_warn(ui, l.pick("ISO unaligned", "ISO unaligned"), t.iso_unaligned, true, iso_tip);
-                        count_row(ui, l.pick("ISO пропущено байт", "ISO bytes skipped"), t.iso_bytes_skipped, iso_tip);
-                        kv_row_t(ui, l.pick("Макс. в обработке", "Max in flight"), &t.max_in_flight.to_string(), l.pick("Максимальное число одновременно выполняемых USB-запросов", "Maximum simultaneous USB transfers"));
-                        let dsp = &snap_stats.dsp;
-                        ui.add_space(4.0);
-                        let dsp_tip = l.pick("Среднее время этапов обработки в наносекундах", "Average time of DSP stages in nanoseconds");
-                        count_row(ui, l.pick("Блоки DSP", "DSP blocks"), dsp.blocks, l.pick("Сколько блоков прошло цифровую обработку", "Blocks processed by DSP"));
-                        kv_row_t(ui, l.pick("DSP нс: распаковка", "DSP ns: unpack"), &fmt_count(dsp.ns[0]), dsp_tip);
-                        kv_row_t(ui, l.pick("DSP нс: DC", "DSP ns: DC"), &fmt_count(dsp.ns[1]), dsp_tip);
-                        kv_row_t(ui, l.pick("DSP нс: АРУ", "DSP ns: AGC"), &fmt_count(dsp.ns[2]), dsp_tip);
-                        kv_row_t(ui, l.pick("DSP нс: down", "DSP ns: down"), &fmt_count(dsp.ns[3]), dsp_tip);
-                        kv_row_t(ui, l.pick("DSP нс: dec", "DSP ns: dec"), &fmt_count(dsp.ns[4]), dsp_tip);
-                        kv_row_t(ui, l.pick("DSP нс: IQ", "DSP ns: iq"), &fmt_count(dsp.ns[5]), dsp_tip);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Notch").size(11.5).color(MUTED)).on_hover_text(l.pick("Активный набор узкополосных фильтров и его версия", "Active notch filter set and its version"));
-                            badge(
-                                ui,
-                                if snap_stats.notch.enabled { l.pick("вкл", "on") } else { l.pick("выкл", "off") },
-                                if snap_stats.notch.enabled { SUCCESS } else { MUTED },
-                                if snap_stats.notch.enabled { SUCCESS_BG } else { SURFACE },
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} {} (+{}) · {} {} · epoch {}",
-                                    l.pick("линий", "lines"),
-                                    snap_stats.notch.rf_count,
-                                    snap_stats.notch.offsets_count,
-                                    l.pick("полоса", "bandwidth"),
-                                    snap_stats.notch.bandwidth_hz,
-                                    snap_stats.notch.epoch
-                                ))
-                                .size(11.5)
-                                .color(TEXT),
-                            )
-                            .on_hover_text(l.pick(
-                                "Число линий по абсолютным и относительным частотам, ширина полосы и версия настроек",
-                                "Number of absolute/offset lines, bandwidth and settings epoch",
-                            ));
-                        });
-                        hint_text(
-                            ui,
-                            l.pick(
-                                "Включён ли notch-банк, число линий (rf + offset), ширина подавления и версия настроек.",
-                                "Whether the notch bank is on, line count (rf + offset), suppression width and settings epoch.",
-                            ),
-                        );
-                },
-            );
-            ui.add_space(12.0);
-
-            card(ui, |ui| {
-                card_title(
-                    ui,
-                    l.pick("Диагностика прошивки (FwDiag)", "Firmware diagnostics (FwDiag)"),
-                    Some(l.pick(
-                        "Сведения, состояние, счётчики и журнал прошивки",
-                        "Firmware info, status, counters and log",
-                    )),
-                );
-                if !snap.fw_info.valid {
-                    ui.label(
-                        RichText::new(l.pick(
-                            "FwDiag недоступен (оригинальная прошивка или нет доступа).",
-                            "FwDiag unavailable (original firmware or no access).",
-                        ))
-                        .size(12.0)
-                        .color(MUTED),
-                    );
-                } else {
-                    let fi = &snap.fw_info;
-                    let fs = &snap.fw_status;
-                    let ft = &snap.fw_stats;
-                    let info_tip = l.pick("Вариант, протокол, возможности, размер журнала и версия платы", "Variant, protocol, features, log size and board revision");
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(l.pick("Сведения о прошивке", "Firmware info"))
-                                .size(11.5)
-                                .color(MUTED),
-                        )
-                        .on_hover_text(info_tip);
-                        crate::widgets::help_marker(ui, info_tip);
-                    });
-                    hint_text(ui, info_tip);
-                    ui.label(
-                        RichText::new(format!("variant={} proto={} features=0x{:04x} log={}/{} batch_max={} bcd=0x{:04x}", fi.variant, fi.proto, fi.features, fi.log_entries, fi.log_total, fi.batch_max, fi.bcd_device))
-                            .monospace()
-                            .size(11.5)
-                            .color(TEXT),
-                    )
-                    .on_hover_text(info_tip);
-                    kv_block_t(
-                        ui,
-                        l.pick("Состояние моста", "Bridge status"),
-                        &format!("br_status={} br_straps={} spirx={} usb_flags=0x{:02x} alt={} ep0_state={} ep0_src={} self_test=0x{:02x} last_error={}", fs.br_status, fs.br_straps, fs.br_spirx, fs.usb_flags, fs.cur_alt, fs.ep0_state, fs.ep0_src, fs.self_test, fs.last_error),
-                        l.pick(
-                            "Сырые поля состояния USB-моста и самотеста из прошивки",
-                            "Raw USB bridge status and self-test fields from the firmware",
-                        ),
-                    );
-                    kv_block_t(
-                        ui,
-                        l.pick("Тени GPIO / АЦП", "GPIO / ADC shadows"),
-                        &format!("{:?} / {:?}", fs.gpio_shadow, fs.adcpll_shadow),
-                        l.pick(
-                            "Теневые значения регистров GPIO и АЦП/ФАПЧ, считанные из прошивки",
-                            "Shadow values of GPIO and ADC/PLL registers read from the firmware",
-                        ),
-                    );
-                    kv_block_t(
-                        ui,
-                        l.pick("Статистика: тики и EP0", "Stats: ticks & EP0"),
-                        &format!("ticks={} ep0_setup={} vendor={} std={} reset={}", ft.ticks, ft.ep0_setup, ft.vendor_req, ft.std_req, ft.reset),
-                        l.pick(
-                            "Счётчики тиков прошивки, EP0 setup и обработанных vendor/standard/reset запросов",
-                            "Firmware tick counters, EP0 setup and handled vendor/standard/reset requests",
-                        ),
-                    );
-                    kv_block_t(
-                        ui,
-                        l.pick("Статистика: сон и ошибки", "Stats: sleep & faults"),
-                        &format!("suspend={} resume={} spi_timeout={} ep0_stall={} unknown_req={} eeprom_err={}", ft.suspend, ft.resume, ft.spi_timeout, ft.ep0_stall, ft.unknown_req, ft.eeprom_err),
-                        l.pick(
-                            "Счётчики suspend/resume и ошибок SPI, EP0, неизвестных запросов и EEPROM",
-                            "Suspend/resume counters and SPI, EP0, unknown-request and EEPROM error counters",
-                        ),
-                    );
-                    kv_block_t(
-                        ui,
-                        l.pick("Статистика: ошибки и флаги", "Stats: errors & flags"),
-                        &format!("last_error={} self_test=0x{:02x} flags=0x{:02x} max_isr_us={} txcsr=0x{:02x} underrun={}", ft.last_error, ft.self_test, ft.flags, ft.max_usb_isr, ft.ep1_txcsr, ft.ep1_underrun),
-                        l.pick(
-                            "Последняя ошибка, самотест, флаги, максимальная длительность ISR и состояние EP1 TX",
-                            "Last error, self-test, flags, maximum ISR duration and EP1 TX state",
-                        ),
-                    );
-                    if fi.features & fw_feature::LOG != 0 {
-                        kv_t(
-                            ui,
-                            l.pick("Журнал прошивки", "Firmware log"),
-                            &l.fmt(
-                                || format!("голова {} · записей {}", snap.fw_log.head, snap.fw_log.entries.len()),
-                                || format!("head {} · entries {}", snap.fw_log.head, snap.fw_log.entries.len()),
-                            ),
-                            l.pick(
-                                "Указатель головы и число загруженных записей журнала прошивки",
-                                "Head index and number of loaded firmware log entries",
-                            ),
-                        );
-                    }
-                }
-            });
-            ui.add_space(12.0);
-
-            card(ui, |ui| {
-                card_title(
-                    ui,
-                    l.pick("События службы", "Service events"),
-                    Some(l.pick(
-                        "Изменения состояния службы, приёмника, прошивки и политик",
-                        "Service, receiver, firmware and policy state changes",
-                    )),
-                );
-                if let Some(err) = &ctx.state.events.error {
-                    ui.label(RichText::new(err).size(11.5).color(WARNING));
-                }
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(l.pick("Подписка", "Subscription"))
-                            .size(11.5)
-                            .color(MUTED),
-                    )
-                    .on_hover_text(l.pick(
-                        "Оформлена ли подписка на поток событий службы (Diag v2)",
-                        "Whether the service event stream subscription (Diag v2) is active",
-                    ));
-                    badge(
-                        ui,
-                        if ctx.state.events.subscribed {
-                            l.pick("активна", "active")
-                        } else {
-                            l.pick("не оформлена", "not active")
-                        },
-                        if ctx.state.events.subscribed { SUCCESS } else { MUTED },
-                        if ctx.state.events.subscribed { SUCCESS_BG } else { SURFACE },
-                    );
-                });
-                hint_text(
-                    ui,
-                    l.pick(
-                        "Подписка на события Diag v2: изменения состояния службы, приёмника, прошивки и политик доступа.",
-                        "Diag v2 event subscription: service, receiver, firmware and access-policy state changes.",
-                    ),
-                );
-                console_frame(ui, |ui| {
-                    egui::ScrollArea::both()
-                        .max_height(220.0)
-                        .id_salt("service_events")
-                        .show(ui, |ui| {
-                            for ev in ctx.state.events.items.iter().rev().take(30) {
-                                let dropped = if ev.dropped_before {
-                                    l.pick(" [часть событий потеряна]", " [some events lost]")
-                                } else {
-                                    ""
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "#{} {} [{}] {} {} gen {} code {} flags 0x{:x}{}",
-                                        ev.seq,
-                                        panel_domain::diag::topic_name(ev.topic),
-                                        panel_domain::diag::severity_name(ev.severity),
-                                        l.pick("слот", "slot"),
-                                        ev.slot_id,
-                                        ev.generation,
-                                        ev.code,
-                                        ev.flags,
-                                        dropped
-                                    ))
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(LOG_TEXT),
-                                );
-                            }
-                            if ctx.state.events.items.is_empty() {
-                                ui.label(
-                                    RichText::new(l.pick("(событий пока нет)", "(no events yet)"))
-                                        .size(11.5)
-                                        .color(MUTED),
-                                );
-                            }
-                        });
-                });
-            });
-            ui.add_space(8.0);
-            hint_text(
-                ui,
-                l.pick(
-                    "Для управления прошивкой, регистрами и EEPROM откройте раздел «Оборудование (для опытных)».",
-                    "For firmware, register and EEPROM controls open “Hardware (advanced)”.",
-                ),
-            );
         });
+    } else {
+        egui::ComboBox::from_id_salt("monitor_jump")
+            .width(200.0)
+            .selected_text(l.pick("Перейти к разделу…", "Jump to section…"))
+            .show_ui(ui, |ui| {
+                for section in sections {
+                    if ui.selectable_label(false, section.title(l)).clicked() {
+                        jump = Some(section);
+                    }
+                }
+            });
+    }
+    ui.add_space(4.0);
+    ui.separator();
+
+    egui::ScrollArea::vertical().id_salt("page-monitor-full").show(ui, |ui| {
+        section_title(ui, l, Section::Overview, jump);
+        if !enhanced {
+            warning_banner(ui, l.pick("Канал диагностики недоступен. Доступны показатели хоста.", "Diagnostics are unavailable. Host metrics remain available."));
+            if let Some(reason) = &ctx.state.diag.reason {
+                ui.label(RichText::new(i18n::localize_message(l, reason)).size(11.5).color(MUTED));
+            }
+        } else if let Some(error) = &ctx.state.monitor.error {
+            warning_banner(ui, &i18n::localize_message(l, error));
+        }
+        if enhanced {
+            overview(ui, l, data.as_ref(), &ctx.state.monitor);
+            ui.add_space(8.0);
+            dynamics(ui, l, &ctx.state.monitor);
+            ui.add_space(8.0);
+        }
+        host_resources(ui, l, &ctx.state.service.host);
+
+        section_title(ui, l, Section::Receiver, jump);
+        if let Some(data) = &data {
+            receiver_slots(ui, ctx, data);
+            ui.add_space(8.0);
+        } else {
+            card(ui, |ui| no_data(ui, l));
+        }
+        if let Some(s) = snapshot {
+            receiver_params(ui, l, s);
+        } else {
+            card(ui, |ui| {
+                ui.label(RichText::new(l.pick("Параметры радиотракта появятся при выборе приёмника любым приложением.", "RF parameters appear when a receiver is selected by any application.")).color(MUTED));
+            });
+        }
+
+        section_title(ui, l, Section::Transport, jump);
+        if let Some(s) = snapshot {
+            stream_counters(ui, l, s);
+            ui.add_space(8.0);
+            transport_and_dsp(ui, l, s);
+        } else {
+            card(ui, |ui| no_data(ui, l));
+        }
+
+        section_title(ui, l, Section::Firmware, jump);
+        if let Some(s) = snapshot { firmware(ui, l, s); }
+        else { card(ui, |ui| no_data(ui, l)); }
+
+        section_title(ui, l, Section::Events, jump);
+        service_events(ui, ctx);
+        ui.add_space(8.0);
+        ui.label(RichText::new(l.pick("Прямое управление регистрами, EEPROM и прошивкой — в разделе «Оборудование (L3)».", "Direct register, EEPROM and firmware controls are on the Hardware (L3) page.")).size(11.5).color(MUTED));
+    });
 }

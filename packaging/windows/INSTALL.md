@@ -1,4 +1,4 @@
-# Windows installation — v0.2.0
+# Windows installation — v0.2.1
 
 This independent distribution provides the SDRplay-compatible API 3.15, Windows service, OpenRSP-derived MSi2500 8051 firmware with RSP1 enhancements and the RSP Service Panel. Setup uses the same PowerShell runtime installation and rollback as the ZIP package. See the [VM validation report](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.1.1/docs/windows-installer.md) for previous-release configurations and limits.
 
@@ -24,10 +24,10 @@ For unattended runtime-only installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NO
 
 ## 3. Manual ZIP installation — verify and extract
 
-Download the archive and `SHA256SUMS.txt` from the [v0.2.0 release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.0). In Windows PowerShell, compare the result with the corresponding line in the release's checksum file:
+Download the archive and `SHA256SUMS.txt` from the [v0.2.1 release](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.1). In Windows PowerShell, compare the result with the corresponding line in the release's checksum file:
 
 ```powershell
-Get-FileHash .\rsp1-msi2500-msi001-sdr-driver-v0.2.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\rsp1-msi2500-msi001-sdr-driver-v0.2.1-windows-x64.zip -Algorithm SHA256
 ```
 
 After verifying the checksum, use `Unblock-File` on that ZIP if Windows marked it as a downloaded file. Extract it to a writable local folder. Open native Windows PowerShell in that folder and set a process-only script policy before verification:
@@ -101,4 +101,4 @@ If you explicitly installed the optional OpenRSP WinUSB binding manually in sect
 See `LICENSE`, `LICENSES/LGPL-2.1.txt`, `NOTICE.md` and `SOURCE.md` in the archive. The panel's dependency notices are installed under `Panel\LICENSES`. The same release provides the complete corresponding modified source, the exact libusb release source archive, Cargo crate source archives for both panel targets and rebuild instructions. Windows' inbox kernel driver is supplied by the operating system.
 # Data directory on upgrade
 
-v0.2.0 uses protected service data under `C:\ProgramData\OpenRSP`. The updated service refuses existing user-writable directories, files with untrusted owners and unsafe path types. Preserve previous custom notch configuration and logs before upgrading. An administrator may move the existing OpenRSP directory aside, allow the service to create a protected replacement, and restore the notch configuration after verifying trusted ownership and ACLs. See [the security review](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.0/docs/ipc-security-review.md).
+v0.2.1 uses protected service data under `C:\ProgramData\OpenRSP`. The updated service refuses existing user-writable directories, files with untrusted owners and unsafe path types. Preserve previous custom notch configuration and logs before upgrading. An administrator may move the existing OpenRSP directory aside, allow the service to create a protected replacement, and restore the notch configuration after verifying trusted ownership and ACLs. See [the security review](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.1/docs/ipc-security-review.md).

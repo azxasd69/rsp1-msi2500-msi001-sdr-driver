@@ -13,7 +13,7 @@ Built on [OpenRSP 3.15.2-49](https://openrsp.dev/), this independent fork improv
 
 ## Latest development update
 
-The current source branch includes a service diagnostics/control channel and a standalone Rust management panel, with updated experimental RSP1 profiles. These features are under active development. The v0.2.0 development release includes native x64 and x86 installers with the panel. Its experimental hardware modes require further validation; v0.1.1 remains the earlier tested installer release.
+The current source branch includes a service diagnostics/control channel and a standalone Rust management panel, with updated experimental RSP1 profiles. These features are under active development. The v0.2.1 development release includes native x64 and x86 installers with the fully redesigned Monitoring page, including receiver slots, stream and USB/DSP telemetry, firmware diagnostics and events. Its experimental hardware modes require further validation; v0.1.1 remains the earlier tested installer release.
 
 ## Why use it?
 

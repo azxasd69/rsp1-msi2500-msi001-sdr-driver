@@ -1,8 +1,8 @@
-# Corresponding source and rebuilding v0.2.0
+# Corresponding source and rebuilding v0.2.1
 
-The release-bound source bundle, `rsp1-msi2500-msi001-sdr-driver-v0.2.0-corresponding-source.zip`, is available with the runtime archives at:
+The release-bound source bundle, `rsp1-msi2500-msi001-sdr-driver-v0.2.1-corresponding-source.zip`, is available with the runtime archives at:
 
-https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.0
+https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.1
 
 It contains the complete tagged driver, firmware and panel source under `project/`, the unmodified libusb 1.0.30 release source archive under `third_party/` and the Cargo crate archives used for the Windows x64 and x86 panel builds under `third_party/cargo/`. The project is distributed under GPL-3.0-or-later; libusb retains LGPL-2.1-or-later. Cargo dependencies retain their individual licenses, recorded in each crate and in the installed panel's `LICENSES` directory together with the upstream supplements. The MinGW GCC runtime libraries have their own licensing and GCC Runtime Library Exception, as applicable. The WinUSB catalog helper includes code based on libwdi (Pete Batard and contributors), with its original notice retained in `openrsp_winusb.c`. The optional driver INF is copied unmodified from the upstream GPL-licensed OpenRSP 3.15.2-49 Windows ZIP (SHA-256 `c996e1d0b6bd47cecb617c39db9d8dd5166a92b9c3ab18c15ab6b292aaaebaaa`). The released executable uses the open-source helper built from the tagged tree.
 
@@ -34,4 +34,4 @@ try {
 
 Cargo uses the committed lockfile and verifies the registry source checksums. The corresponding source bundle also provides the unmodified dependency archives for inspection and reuse. Static CRT linking avoids an additional VC redistributable prerequisite on supported Windows systems.
 
-To recreate the release ZIPs and setup executables, use `scripts/package-release.py` from a checkout of the tagged Git commit with built artifacts, the cached Cargo sources, the original libusb source archive, Python 3.11+ with `pefile`, and Inno Setup 7 (`ISCC.exe`). Supply `--version v0.2.0 --iscc C:\path\to\ISCC.exe` and `--libusb-archive` as needed. The setup scripts are in `packaging/windows`. The runtime package checksum manifest and firmware hashes support integrity verification. PE timestamps and setup compilation can make rebuilt executable hashes differ.
+To recreate the release ZIPs and setup executables, use `scripts/package-release.py` from a checkout of the tagged Git commit with built artifacts, the cached Cargo sources, the original libusb source archive, Python 3.11+ with `pefile`, and Inno Setup 7 (`ISCC.exe`). Supply `--version v0.2.1 --iscc C:\path\to\ISCC.exe` and `--libusb-archive` as needed. The setup scripts are in `packaging/windows`. The runtime package checksum manifest and firmware hashes support integrity verification. PE timestamps and setup compilation can make rebuilt executable hashes differ.

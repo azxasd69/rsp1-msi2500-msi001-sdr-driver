@@ -190,7 +190,7 @@ def build_setup(iscc, package, output, version, architecture):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="v0.2.0")
+    parser.add_argument("--version", default="v0.2.1")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--iscc", type=Path, default=Path("ISCC.exe"))
     parser.add_argument("--libusb-archive", type=Path, default=ROOT / "build/_deps/libusb-1.0.30.tar.bz2")
