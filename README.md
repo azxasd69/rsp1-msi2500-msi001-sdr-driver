@@ -18,7 +18,8 @@
   <a href="#installation">Installation</a> ·
   <a href="#validation">Validation</a> ·
   <a href="#build-from-source">Build</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="#documentation">Documentation</a> ·
+  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions">Community</a>
 </p>
 
 RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for receivers based on the Mirics MSi2500 USB bridge and MSi001 tuner. It provides an SDRplay API 3.15-compatible Windows service, 8051 firmware, optimized I/Q processing and a desktop application for monitoring and diagnosing the receiver while SDR software is running.
@@ -243,8 +244,14 @@ Build outputs are stored under `build/`. The driver build does not install or re
 | Signal processing and firmware | [DSP](docs/dsp.md) · [Firmware](docs/firmware.md) · [Stability](docs/stability.md) |
 | Development and research | [Build and tests](docs/development.md) · [Hardware review](docs/experimental-hardware-review.md) · [Roadmap](docs/ROADMAP.md) |
 
-## Contributing and license
+## Community, testing and contributions
 
-Hardware reports, reproducible USB-streaming measurements, firmware diagnostics and tested fixes are welcome. Include the receiver model, OS, firmware configuration, requested and measured sample rates, and USB mode. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Have an RSP1-compatible receiver? Join the [v0.2.1 tester discussion](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions/1) and share your experience with live monitoring while your SDR application is receiving.
+
+- [Discussions](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions) — questions, feedback, feature ideas and test results.
+- [Issue tracker](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/issues) — reproducible bugs, with receiver model, OS, service/firmware version, requested and measured rates, USB mode and relevant diagnostics.
+- [Contributing guide](CONTRIBUTING.md) — source changes, reproducible measurements and test requirements.
+
+## License
 
 This independent OpenRSP-derived project is distributed under [GPL-3.0 or later](LICENSE). Upstream notices and third-party attributions are listed in [NOTICE.md](NOTICE.md).
