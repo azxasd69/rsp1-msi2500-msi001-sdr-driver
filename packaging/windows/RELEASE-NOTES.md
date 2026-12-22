@@ -1,4 +1,15 @@
-# RSP1 SDR Driver v0.2.1 — development preview
+# RSP1 SDR Driver v0.2.2 — development preview
+
+## Changes in v0.2.2
+
+- New bilingual **Copy tester report** action on Monitoring. It copies installed service version/build, receiver revision, sample rate, decimation, USB mode and counter deltas from a roughly 30-second observed window.
+- The report uses an explicit allowlist. It omits serial numbers, process/lease IDs, local paths, raw logs and receiver RF frequency. Unavailable data and insufficient history are marked `unknown`; stream/configuration changes, resets and observation gaps invalidate the comparison.
+- The existing local CSV/JSON exports and Diag/Control IPC are unchanged. Service, API, WinUSB helper, and firmware sources are unchanged from v0.2.1; the corresponding unchanged binaries may be carried forward after verifying the previous published checksums and packaging checks.
+- Five domain/state test cases were added. Linux domain tests (31) passed, and the complete Rust workspace type-checked for Windows x64/x86 GNU targets. Physical receiver validation and Windows installation/rollback validation of the new stack remain open.
+
+This remains a **prerelease**. Enable auto-refresh, observe a running stream for about 30 seconds, then copy and review the report before sharing. Add Windows and SDR application versions manually in [tester Discussion #1](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions/1). Verify package SHA-256 checksums before installation.
+
+## Previous release context
 
 Native Windows x64 and x86 installers and ZIPs include the SDRplay-compatible API 3.15 service, firmware and RSP Service Panel.
 

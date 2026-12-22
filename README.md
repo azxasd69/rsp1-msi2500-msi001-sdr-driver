@@ -6,7 +6,7 @@
 <p align="center"><strong>Open-source Windows driver, firmware and control panel for MSi2500 + MSi001 SDR receivers</strong></p>
 
 <p align="center">
-  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.1"><img src="https://img.shields.io/badge/preview-v0.2.1-2563eb" alt="v0.2.1 preview"></a>
+  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.2"><img src="https://img.shields.io/badge/preview-v0.2.2-2563eb" alt="v0.2.2 preview"></a>
   <a href="docs/validation.md"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078d4" alt="Windows x64 and x86"></a>
   <a href="https://openrsp.dev/"><img src="https://img.shields.io/badge/OpenRSP-3.15.2--49-2563eb" alt="Based on OpenRSP 3.15.2-49"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-2ea44f" alt="GPL-3.0-or-later"></a>
@@ -26,18 +26,18 @@ RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for re
 
 ## Download
 
-**v0.2.1 — development preview**
+**v0.2.2 — development preview**
 
 | Operating system | Setup installer | Manual package |
 | --- | --- | --- |
-| Windows 10/11, 64-bit (Intel/AMD) | [Download x64 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.1/rsp1-msi2500-msi001-sdr-driver-v0.2.1-windows-x64-setup.exe) | [x64 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.1/rsp1-msi2500-msi001-sdr-driver-v0.2.1-windows-x64.zip) |
-| Windows 10, 32-bit | [Download x86 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.1/rsp1-msi2500-msi001-sdr-driver-v0.2.1-windows-x86-setup.exe) | [x86 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.1/rsp1-msi2500-msi001-sdr-driver-v0.2.1-windows-x86.zip) |
+| Windows 10/11, 64-bit (Intel/AMD) | [Download x64 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.2/rsp1-msi2500-msi001-sdr-driver-v0.2.2-windows-x64-setup.exe) | [x64 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.2/rsp1-msi2500-msi001-sdr-driver-v0.2.2-windows-x64.zip) |
+| Windows 10, 32-bit | [Download x86 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.2/rsp1-msi2500-msi001-sdr-driver-v0.2.2-windows-x86-setup.exe) | [x86 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.2/rsp1-msi2500-msi001-sdr-driver-v0.2.2-windows-x86.zip) |
 
-[Release notes and all files](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.1) · [SHA-256 checksums](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.1/SHA256SUMS.txt) · [Corresponding source](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.1/rsp1-msi2500-msi001-sdr-driver-v0.2.1-corresponding-source.zip)
+[Release notes and all files](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.2) · [SHA-256 checksums](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.2/SHA256SUMS.txt) · [Corresponding source](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.2/rsp1-msi2500-msi001-sdr-driver-v0.2.2-corresponding-source.zip)
 
 Both packages include the service, API libraries, firmware and native RSP Service Panel. The x64 package also includes the 32-bit client API for x86 SDR applications.
 
-> **Release status:** v0.2.1 introduces the complete Monitoring page redesign and retains the driver, firmware and IPC security changes from v0.2.0. Hardware and installation validation of the new stack is still in progress. [v0.1.1](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.1.1) is the earlier release with documented Windows 10 x64/x86 VM installation, bulk reception and rollback results.
+> **Release status:** v0.2.2 adds a shareable tester report to the Monitoring redesign in v0.2.1 and retains the driver, firmware and IPC security changes from v0.2.0. Hardware and installation validation of the new stack is still in progress. [v0.1.1](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.1.1) is the earlier release with documented Windows 10 x64/x86 VM installation, bulk reception and rollback results.
 
 ## RSP Service Panel
 
@@ -157,7 +157,7 @@ The panel source, API and IPC adapters, reusable UI components and domain tests 
 
 ## Installation
 
-1. Download the matching EXE and checksum file from [v0.2.1](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.1). Compare the download's SHA-256 with the published value.
+1. Download the matching EXE and checksum file from [v0.2.2](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.2). Compare the download's SHA-256 with the published value.
 2. Close SDR applications and the panel, then unplug the receiver. Restore any earlier installation made with this project's Setup wizard before upgrading.
 3. Run Setup as administrator. Keep the optional WinUSB task unchecked if the receiver already has a usable binding.
 4. Reconnect the receiver. Open **RSP1 SDR Driver → RSP Service Panel** from the Start menu and check the service status.
@@ -187,6 +187,7 @@ The service owns the USB receiver and publishes processed I/Q via the client API
 | Test | Result |
 | --- | --- |
 | Windows service, API and WinUSB helper | x64 and x86 builds passed; 24 DLL exports verified |
+| v0.2.2 Rust panel | 31 domain tests passed; workspace type-check passed for Windows x64/x86; physical receiver and installer runtime validation remain open |
 | v0.2.1 Rust panel | 41 workspace tests passed per architecture; formatting and Clippy passed |
 | v0.2.1 packages | Native installer and ZIP for both architectures; all six release files verified against GitHub SHA-256 digests |
 | Firmware | DIAG=1 and DIAG=2 images rebuilt; all six hashes verified |
