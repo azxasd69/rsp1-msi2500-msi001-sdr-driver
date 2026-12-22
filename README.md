@@ -48,7 +48,7 @@ A native Rust desktop application for Windows x64 and x86 with a dark theme, Rus
 ### 1. Service
 
 - Inspect the Windows service state, process ID, executable path, installed API DLL and API version.
-- Read the service configuration, firmware and notch configuration paths and the tail of the service's file log.
+- Read the debug override, file-log and notch configuration paths, and the tail of the service's file log.
 - See the negotiated diagnostics protocol, service build, capabilities and authorization level. A service PID mismatch is reported when detected.
 - Start, stop, restart or resume the service when Windows grants the necessary permissions. Stop and restart actions require confirmation.
 
