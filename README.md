@@ -82,6 +82,8 @@ The configured sample rate describes the service setting. USB throughput is comp
 3. Open Monitoring, select the occupied receiver slot and enable auto-refresh.
 4. Watch the stream trends and sample-gap counters while reception continues. Export a snapshot for later comparison if needed.
 
+For community feedback, choose **Copy tester report** after roughly 30 seconds of continuous Enhanced monitoring with auto-refresh enabled. The clipboard report (stable English keys in either UI language) includes installed service version/build, receiver hardware revision, configured sample rate, USB mode and measured counter deltas. It omits serial numbers, process/lease IDs, raw logs, RF frequency and local paths. The actual interval is printed; missing data or an insufficient or interrupted window is marked `unknown`, not zero. A reset, slot/service/rate change, stopped stream or monitoring gap resets the comparison. Review the report before sharing, and add your Windows and SDR application versions manually.
+
 A snapshot can be exported to JSON or CSV. Diagnostic lease controls are available in a separate expandable block for authorized users when the slot is idle.
 
 ### 4. Logs

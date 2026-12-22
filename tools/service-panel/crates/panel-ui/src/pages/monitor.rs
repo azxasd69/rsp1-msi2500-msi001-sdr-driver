@@ -1651,6 +1651,33 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
         },
     );
 
+    let tester_report = if enhanced && ctx.state.monitor.error.is_none() {
+        ctx.state
+            .monitor
+            .tester_report
+            .report(&ctx.state.diag, ctx.state.monitor.selected_slot)
+    } else {
+        None
+    };
+    action_row(ui, |ui| {
+        if btn_secondary(
+            ui,
+            l.pick("Копировать отчёт тестировщика", "Copy tester report"),
+            tester_report.is_some(),
+            l.pick(
+                "Копировать версию службы, параметры и прирост счётчиков за 30 с без серийного номера и PID. Включите автообновление.",
+                "Copy service version, settings and 30 s counter deltas without serial numbers or PIDs. Enable auto-refresh.",
+            ),
+        ) {
+            if let Some(report) = tester_report {
+                ui.ctx().copy_text(report);
+                ctx.state.message = Some(panel_domain::state::UiMessage::ok(l.pick(
+                    "Отчёт тестировщика скопирован", "Tester report copied",
+                )));
+            }
+        }
+    });
+
     let sections = [
         Section::Overview,
         Section::Receiver,

@@ -108,6 +108,7 @@ pub struct MonitorState {
     pub error: Option<String>,
     pub selected_slot: Option<u16>,
     pub history: VecDeque<HistoryPoint>,
+    pub tester_report: crate::tester_report::TesterReportHistory,
     prev: Option<HistoryPrev>,
     last_attempt: Option<std::time::Instant>,
 }
@@ -189,6 +190,7 @@ impl MonitorState {
     pub fn reset_history(&mut self) {
         self.history.clear();
         self.prev = None;
+        self.tester_report.clear();
     }
 
     pub fn blocks_series(&self) -> Vec<f64> {
@@ -584,6 +586,7 @@ impl PanelState {
                 self.config.note(msg);
             }
             DiagTag::Monitor => {
+                self.monitor.tester_report.clear();
                 self.monitor.busy = false;
                 self.monitor.error = Some(msg.text.clone());
                 self.message = Some(msg);
@@ -709,6 +712,11 @@ impl PanelState {
                         }
                     }
                     self.monitor.record(snap);
+                    if data.snapshot_error.is_none() {
+                        self.monitor.tester_report.record(snap, &self.diag);
+                    } else {
+                        self.monitor.tester_report.clear();
+                    }
                 } else {
                     self.monitor.reset_history();
                 }
@@ -818,6 +826,7 @@ impl PanelState {
     }
 
     fn apply_diag_error(&mut self, e: String) {
+        self.monitor.tester_report.clear();
         let msg = UiMessage::err(e);
         self.config.busy = false;
         self.monitor.busy = false;
