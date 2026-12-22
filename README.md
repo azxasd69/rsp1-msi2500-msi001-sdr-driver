@@ -40,32 +40,97 @@ Both packages include the service, API libraries, firmware and native RSP Servic
 
 ## RSP Service Panel
 
-A native Windows management application with Russian and English interfaces and adjustable scaling. The panel connects to the service independently of the SDR client.
+A native Rust desktop application for Windows x64 and x86 with a dark theme, Russian and English interfaces and adjustable 80–150% scaling. The panel runs as a separate user process, performs service queries in the background and remembers its window size, language, scaling and auto-refresh preference.
 
-**Live monitoring remains available when the receiver is already in use by another application, including SDR++.** The read-only diagnostic channel provides statistics without acquiring the device or interrupting reception.
+**Live monitoring remains available when the receiver is already in use by another application, including SDR++.** With the enhanced service, read-only diagnostics can observe the current stream without selecting the receiver, acquiring a hardware lease or interrupting reception.
 
-| View | What you can do |
-| --- | --- |
-| Service | Inspect service status, API version, configuration paths and diagnostic protocol; start, stop or restart with appropriate permissions |
-| Device | Enumerate and select available receivers, inspect RF settings and control a test stream |
-| Monitoring | Observe an active receiver, sample-rate settings, USB throughput, stream continuity, CPU/RAM, DSP timing, firmware diagnostics and events |
-| Logs | Filter and search diagnostic messages, follow new entries and export CSV |
-| Configuration | Review and edit the notch filter and logging configuration using administrative controls |
-| Hardware | Run authorized firmware diagnostics, register and EEPROM operations with an exclusive diagnostic lease |
+### 1. Service
 
-### Monitoring in v0.2.1
+- Inspect the Windows service state, process ID, executable path, installed API DLL and API version.
+- Read the service configuration, firmware and notch configuration paths and the tail of the service's file log.
+- See the negotiated diagnostics protocol, service build, capabilities and authorization level. A service PID mismatch is reported when detected.
+- Start, stop, restart or resume the service when Windows grants the necessary permissions. Stop and restart actions require confirmation.
 
-The redesigned page has five sections with direct navigation.
+### 2. Device
+
+- Discover receivers, inspect their identity and select or release an available device through the standard SDRplay API 3.15.
+- Read and set RF center frequency, sample rate, bandwidth, IF, gain reduction, LNA state, AGC, oscillator mode, decimation, DC/IQ correction, frequency correction (ppm) and supported ADS-B settings.
+- Start, update and stop a test acquisition, with live callback counts for received blocks and samples and API events such as gain changes and overload notifications.
+- When another application owns the receiver, the enhanced service's slot table can report its identity, owner PID and streaming state even if the standard API reports no free devices.
+
+### 3. Monitoring
+
+The fully redesigned v0.2.1 page has direct navigation between five sections, compact tables, explanatory tooltips and expandable diagnostic details.
 
 | Section | Live information |
 | --- | --- |
-| Overview | Receiver status, RF frequency, configured sample rate, throughput, history charts and system resources |
-| Receiver & slots | Receiver identity, slot ownership, lease state, tuning, gain and signal-processing settings |
-| Stream, USB & DSP | Published blocks, sample gaps, transfer counters, USB modes, DSP timing and notch activity |
-| Firmware | Firmware version, capabilities and diagnostic counters when available |
-| Events | Localized events with severity and component information |
+| Overview | Reception state; hardware RF center and configured sample rate; USB throughput calculated from successive snapshots; delivered blocks/s; cumulative missing samples and losses in the latest interval; host CPU load and physical RAM usage |
+| Receiver & slots | Present and occupied slots, serial numbers, hardware and slot generation, owner PID, lease state, RF bandwidth, IF, gain reduction, LNA, AGC, DC/IQ correction and frequency correction |
+| Stream, USB & DSP | Received, delivered, dropped and discarded blocks; sequence discontinuities and missing samples; read errors; bulk/ISO mode and alternate setting; submitted, completed and retired USB transfers; bytes queued/dropped, overflows, realignments, detailed ISO packet statistics and USB completion codes; available DSP timings and notch activity |
+| Firmware | Firmware identity and advertised features, cached SPI timeouts, EP0 stalls, EEPROM errors, EP1 underruns, reset/suspend/resume counters; detailed register state, firmware counters and firmware log when stopped and supported |
+| Events | Recent localized service events with severity and component/topic information |
 
-Raw firmware queries that are deferred while a stream is active and unavailable DSP measurements are identified explicitly. Snapshot export to JSON/CSV is supported. See the [panel guide](tools/service-panel/README.md) and [design review](docs/panel-review.md).
+The four live charts track received blocks/s, delivered blocks/s, sequence gaps and ISO packet errors over the last 120 snapshots at approximately one-second intervals. History resets when the monitored stream changes or counters restart.
+
+The configured sample rate describes the service setting. USB throughput is computed from queued-byte counters. These measurements help investigate transport and DSP behavior during reception. DSP timing is shown when profiling has collected data. Direct firmware queries are deferred during reception to avoid interfering with the active stream.
+
+**Parallel monitoring workflow**
+
+1. Start receiving in SDR++ or another SDRplay API 3.15-compatible application.
+2. Open RSP Service Panel and check that Service reports **Enhanced** mode.
+3. Open Monitoring, select the occupied receiver slot and enable auto-refresh.
+4. Watch the stream trends and sample-gap counters while reception continues. Export a snapshot for later comparison if needed.
+
+A snapshot can be exported to JSON or CSV. Diagnostic lease controls are available in a separate expandable block for authorized users when the slot is idle.
+
+### 4. Logs
+
+- Follow incoming service messages, pause the display, search text and filter by severity, component or receiver slot.
+- Export the filtered entries to CSV, including localized severity and component names.
+- Inspect the file log in Service and the enhanced in-memory diagnostic log when the corresponding capability is available.
+
+### 5. Configuration
+
+- Inspect the active firmware set, firmware locations, log level and notch filter configuration.
+- Enable or disable the notch bank, adjust the bandwidth and edit absolute RF frequencies and offset entries.
+- Validate a draft without saving, apply changes through the service, reload the configuration file or restore built-in defaults with confirmation.
+
+### 6. Hardware
+
+The hardware page exposes low-level diagnostics subject to service capabilities, administrator privileges and device ownership.
+
+| Tool | Purpose |
+| --- | --- |
+| Diagnostic lease | Acquire a time-limited, connection-owned lease on an idle slot; read its actual lifetime and release it early |
+| FwDiag | Read or clear the firmware diagnostic log, run a self-test, and lock/unlock write access where supported |
+| Register access | Read/write registers, batch operations and tuner SPI |
+| EEPROM and bootloader | Read/write EEPROM and request ROM-loader reboot; writes and reboot require explicit confirmation |
+| Experimental profile | Read and apply 14 MHz bandwidth, rates above 10 MS/s, packet formats, I/Q swap, decimator bypass, IF/VCO low-power settings on supported hardware with the stream stopped |
+| Audit | Inspect recent service audit records and export them to JSON |
+
+Experimental profiles are under hardware validation. The v0.2.1 service accepts extended sample-rate requests up to 12.083904 MS/s; [the hardware review](docs/experimental-hardware-review.md) explains the temporary ceiling.
+
+### Access and compatibility
+
+| Mode / level | Available operations |
+| --- | --- |
+| Enhanced, L0 | Read-only service, slot, stream and diagnostic snapshots, logs and events; regular authenticated local users can monitor an active receiver |
+| Enhanced, L1 | Configuration changes, such as notch and logging settings; elevated administrator authorization required |
+| Standard API, L2 | Device selection, tuning and test acquisition through the compatible client DLL; the receiver must be available |
+| Enhanced, L3 | Privileged hardware diagnostics, leases and experimental profiles; elevated administrator authorization and operation-specific firmware, lease and slot conditions apply |
+| Compatibility | Windows service and registry information, file logs and standard API device controls when the enhanced diagnostics channel is unavailable |
+
+The panel uses capability negotiation to determine which diagnostic functions the installed service and firmware offer. Privileged actions are checked by the service, and direct hardware leases require an idle slot. They expire or release associated state on disconnect.
+
+### Launch and export
+
+Open **RSP1 SDR Driver → RSP Service Panel** in the Windows Start menu after installation. The manual package installs the application at `%ProgramFiles%\SDRplay\Panel\rsp-service-panel.exe`.
+
+- User settings — `%APPDATA%\OpenRSP\Panel\settings.json`
+- Diagnostic exports — `%APPDATA%\OpenRSP\Panel\exports`
+- Interface language and scaling — controls at the bottom of the navigation sidebar
+
+The panel source, API and IPC adapters, reusable UI components and domain tests are included in [tools/service-panel](tools/service-panel). See the [panel guide](tools/service-panel/README.md), [design review](docs/panel-review.md), [diagnostics protocol](docs/diag-control.md) and [security review](docs/ipc-security-review.md).
 
 ## Driver and firmware
 
