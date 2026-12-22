@@ -1,0 +1,122 @@
+name: Build RSP1 v0.2.2 release artifacts
+on:
+  push:
+    branches: [dot/release-build-v0.2.2]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rsp1-release-v0.2.2
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      VERSION: v0.2.2
+      SOURCE_SHA: 2838dd2bb003631cea6353722cccd8247cfd7443
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2838dd2bb003631cea6353722cccd8247cfd7443
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source and obtain unchanged release components
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source checkout' }
+          git diff --exit-code v0.2.1 HEAD -- sources packaging/windows/openrsp_winusb.inf tools/service-panel/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot reuse old components: source changed' }
+          New-Item -ItemType Directory -Force build/previous | Out-Null
+          gh release download v0.2.1 --repo $env:GITHUB_REPOSITORY --dir build/previous --pattern '*-windows-x64.zip' --pattern '*-windows-x86.zip' --pattern '*-corresponding-source.zip' --pattern SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Previous release download failed' }
+          gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v0.2.1" | Set-Content -Encoding utf8 build/previous/release.json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify release metadata' }
+          @'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          root=Path('build/previous')
+          def digest(data): return hashlib.sha256(data).hexdigest()
+          metadata=json.loads((root/'release.json').read_text(encoding='utf-8-sig'))
+          asset_digests={a['name']:a.get('digest') for a in metadata['assets']}
+          manifest=(root/'SHA256SUMS.txt').read_bytes()
+          assert asset_digests['SHA256SUMS.txt']=='sha256:'+digest(manifest)
+          checks={name.strip():sha for sha,name in (line.split(None,1) for line in manifest.decode('ascii').splitlines() if line.strip())}
+          def open_zip(suffix):
+              name='rsp1-msi2500-msi001-sdr-driver-v0.2.1-'+suffix+'.zip'
+              data=(root/name).read_bytes()
+              assert digest(data)==checks[name] and asset_digests[name]=='sha256:'+digest(data), name
+              z=zipfile.ZipFile(root/name)
+              assert z.testzip() is None
+              inner={n.strip():h for h,n in (line.split(None,1) for line in z.read('SHA256SUMS.txt').decode('ascii').splitlines() if line.strip())}
+              def verified(n):
+                  b=z.read(n)
+                  assert digest(b)==inner[n], n
+                  return b
+              return z,verified
+          def write(path,data):
+              p=Path(path);p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
+          for arch in ['x64','x86']:
+              z,read=open_zip('windows-'+arch)
+              for dest,src in [('sdrplay_apiService.exe','payload/sdrplay_apiService.exe'),('openrsp_winusb.exe','driver/openrsp_winusb.exe'),('sdrplay_api.dll',f'payload/API/{arch}/sdrplay_api.dll'),('sdrplay_api.lib',f'payload/API/{arch}/sdrplay_api.lib')]:
+                  write(f'build/windows/{arch}/{dest}',read(src))
+              for name in ['fw_common.bin','fw_rsp1.bin','fw_rspduo.bin','manifest.sha256']:
+                  p=Path('build/firmware/diag1')/name
+                  data=read('payload/firmware/own/'+name)
+                  if p.exists(): assert p.read_bytes()==data, name
+                  write(p,data)
+              z.close()
+          z,read=open_zip('corresponding-source')
+          write('build/_deps/libusb-1.0.30.tar.bz2',read('third_party/libusb-1.0.30.tar.bz2'))
+          z.close()
+          print('Prior unchanged binary payload and libusb verified against release digests and archive checksums')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Previous component verification failed' }
+      - name: Test and compile native MSVC panel x86 and x64
+        shell: pwsh
+        working-directory: tools/service-panel
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+          if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
+          rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust targets failed' }
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Format check failed' }
+          foreach ($target in 'x86_64-pc-windows-msvc','i686-pc-windows-msvc') {
+            cargo test --workspace --locked --target $target
+            if ($LASTEXITCODE -ne 0) { throw "Tests failed for $target" }
+            cargo build --release --locked -p panel-app --target $target
+            if ($LASTEXITCODE -ne 0) { throw "Build failed for $target" }
+          }
+      - name: Package native installers and verify assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install pefile==2024.8.26
+          if ($LASTEXITCODE -ne 0) { throw 'pefile setup failed' }
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw 'Inno Setup hash mismatch' }
+          $innoDir = Join-Path $env:RUNNER_TEMP 'InnoSetup7'
+          $p = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$innoDir") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Inno Setup installation failed' }
+          $iscc = Join-Path $innoDir 'ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw 'Missing Inno Setup compiler' }
+          git tag $env:VERSION $env:SOURCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Local release tag could not be created' }
+          python scripts/package-release.py --version $env:VERSION --iscc $iscc
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+          $assets = Get-ChildItem "build/release-$env:VERSION/assets" -File
+          if ($assets.Count -ne 6) { throw 'Expected six release files' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rsp1-v0.2.2-release-assets
+          path: build/release-v0.2.2/assets/
+          if-no-files-found: error
+          retention-days: 7
