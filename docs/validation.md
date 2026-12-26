@@ -1,8 +1,10 @@
 # Build and validation report
 
-## v0.2.3 Windows preview
+## v0.2.3 Windows release
 
 Both PE architectures passed the export and firmware checks. The x64 and x86 tests each ran all 54 Rust workspace tests and six C++ suites. Those suites cover the firmware diagnostic parser, notch bank, experimental packet formats, overload classification, raw stream processing and a mock service on a separate named pipe. Both native panel executables completed `--selftest` against the previously installed service and enumerated one RSP1. Each hardware test program was compiled for both architectures.
+
+The maintainer confirmed operation with a physical receiver. The specific model, sample rates, duration and USB modes of that check were not recorded.
 
 The custom API path tests cover a non-system drive with spaces and reject relative, remote and malformed paths. The original reporter's installation and the RSP1B lease failure remain to be checked on those systems. The service update, physical overload response and installer rollback were not exercised on the development host.
 

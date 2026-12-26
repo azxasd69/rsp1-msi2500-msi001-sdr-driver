@@ -1,11 +1,11 @@
-# RSP1 SDR Driver v0.2.3 — development preview
+# RSP1 SDR Driver v0.2.3 — Windows release
 
 ## Changes in v0.2.3
 
 - **Custom API installations ([#3](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/issues/3)).** The standard-user panel reads the vendor's `Install_Dir` from both Windows registry views and looks for the DLL matching its own architecture. Elevated sessions retain restricted DLL discovery.
 - **Hardware access.** Commands now check the slot generation and this panel's active lease. A lease change clears stale unlock and confirmation state. The service log distinguishes USB open failures from hardware preparation failures. The panel explains why RSP1B cannot apply an experimental RSP1/RSP1A profile.
 - **Monitoring.** The receiver page now shows live RMS, peaks, clipping counters and gain limits alongside the existing tester report. Read-only monitoring works during reception. Older clients receive the original snapshot layout.
-- **Validation.** Windows x64 and x86 builds, firmware manifests, API exports, six offline C++ suites and 54 Rust tests per architecture passed. Both panel self-tests detected an RSP1 with the previously installed service. The new service still needs physical receiver testing. RSP1B USB preparation and installer upgrade/rollback remain unverified.
+- **Validation.** Windows x64 and x86 builds, firmware manifests, API exports, six offline C++ suites and 54 Rust tests per architecture passed. Both panel self-tests detected an RSP1 with the previously installed service. The maintainer also confirmed operation with a physical receiver. The RSP1B USB preparation error still needs a follow-up from the tester. Installer upgrade and rollback were not retested for this release.
 
 Use the panel on **Monitoring** to copy a tester report after about 30 seconds. For a failed diagnostic lease, include the model, panel architecture, failing operation and the relevant service log line after removing identifying details.
 
@@ -31,4 +31,4 @@ Use the panel on **Monitoring** to copy a tester report after about 30 seconds. 
 
 The source builds for both architectures passed, as did the firmware manifests, 24 DLL export checks, offline C++ diagnostic tests and Rust workspace tests. The panel was also observed while an RSP1 receiver was streaming via the previously installed service. The new binaries have not replaced that service. The 15.95 MS/s experiment exposed an incorrect subsequent sampling rate, so full new-stack hardware and setup/rollback validation remains open. See the [hardware review](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.1/docs/experimental-hardware-review.md) and [security review](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.1/docs/ipc-security-review.md).
 
-The release is a prerelease. Verify SHA-256 checksums before installation. Existing custom OpenRSP data directories may require administrator migration to protected ACLs. See [installation and rollback](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.3/packaging/windows/INSTALL.md).
+Verify SHA-256 checksums before installation. Existing custom OpenRSP data directories may require administrator migration to protected ACLs. See [installation and rollback](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.3/packaging/windows/INSTALL.md).

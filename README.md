@@ -6,7 +6,7 @@
 <p align="center"><strong>Open-source Windows driver, firmware and control panel for MSi2500 + MSi001 SDR receivers</strong></p>
 
 <p align="center">
-  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.3"><img src="https://img.shields.io/badge/preview-v0.2.3-2563eb" alt="v0.2.3 preview"></a>
+  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.3"><img src="https://img.shields.io/badge/release-v0.2.3-2563eb" alt="v0.2.3 release"></a>
   <a href="docs/validation.md"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078d4" alt="Windows x64 and x86"></a>
   <a href="https://openrsp.dev/"><img src="https://img.shields.io/badge/OpenRSP-3.15.2--49-2563eb" alt="Based on OpenRSP 3.15.2-49"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-2ea44f" alt="GPL-3.0-or-later"></a>
@@ -26,7 +26,7 @@ RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for re
 
 ## Download
 
-**v0.2.3 — development preview**
+**v0.2.3 — Windows release**
 
 | Operating system | Setup installer | Manual package |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for re
 
 Both packages include the service, API libraries, firmware and native RSP Service Panel. The x64 package also includes the 32-bit client API for x86 SDR applications.
 
-> **Release status:** v0.2.3 fixes API discovery for custom installations and adds overload monitoring alongside the tester report. The service and panel have been tested offline. Physical receiver validation of this service and installer rollback testing are pending. [v0.1.1](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.1.1) is the earlier release with documented Windows 10 x64/x86 VM installation, bulk reception and rollback results.
+> **Windows release.** The maintainer confirmed operation with a physical receiver. Both Windows architectures passed the offline driver and panel tests. [v0.1.1](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.1.1) is the earlier release with documented Windows 10 x64/x86 VM installation, bulk reception and rollback results.
 
 ## RSP Service Panel
 
