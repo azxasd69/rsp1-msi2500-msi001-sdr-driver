@@ -12,21 +12,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-2ea44f" alt="GPL-3.0-or-later"></a>
 </p>
 
-<p align="center">
-  <a href="#download">Download</a> ·
-  <a href="#rsp-service-panel">Control panel</a> ·
-  <a href="#installation">Installation</a> ·
-  <a href="#validation">Validation</a> ·
-  <a href="#build-from-source">Build</a> ·
-  <a href="#documentation">Documentation</a> ·
-  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions">Community</a>
-</p>
+[Control panel](#control-panel) · [Windows service](#windows-service) · [Firmware](#firmware) · [Community](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions)
 
-RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for receivers based on the Mirics MSi2500 USB bridge and MSi001 tuner. It provides an SDRplay API 3.15-compatible Windows service, 8051 firmware, optimized I/Q processing and a desktop application for monitoring and diagnosing the receiver while SDR software is running.
+RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for Windows. The primary target is an RSP1-compatible receiver with an MSi2500 USB bridge and MSi001 tuner (USB VID:PID `1DF7:2500`). The service streams I/Q to SDRplay API 3.15 clients. The panel can monitor reception while another application owns the receiver.
 
-## Download
-
-**v0.2.3 — Windows release**
+**Windows release v0.2.3** · Choose the package that matches your Windows architecture.
 
 | Operating system | Setup installer | Manual package |
 | --- | --- | --- |
@@ -37,201 +27,49 @@ RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for re
 
 Both packages include the service, API libraries, firmware and native RSP Service Panel. The x64 package also includes the 32-bit client API for x86 SDR applications.
 
-> **Windows release.** The maintainer confirmed operation with a physical receiver. Both Windows architectures passed the offline driver and panel tests. [v0.1.1](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.1.1) is the earlier release with documented Windows 10 x64/x86 VM installation, bulk reception and rollback results.
+## Control panel
 
-## RSP Service Panel
+### Install and start receiving
 
-A native Rust desktop application for Windows x64 and x86 with a dark theme, Russian and English interfaces and adjustable 80–150% scaling. The panel runs as a separate user process, performs service queries in the background and remembers its window size, language, scaling and auto-refresh preference.
+1. Compare the installer's SHA-256 with `SHA256SUMS.txt`. Close SDR applications and the panel, then unplug the receiver. If you used this project's Setup wizard before, uninstall that version first to restore the previous runtime.
+2. Run Setup as administrator. Leave the optional WinUSB task unchecked if the receiver already has a working USB driver. The installer and runtime executables are unsigned. Review [installation, certificate changes and rollback](packaging/windows/INSTALL.md) before changing an existing installation.
+3. Reconnect the receiver. Open **RSP1 SDR Driver → RSP Service Panel** from the Start menu. Check the service status and API version on **Service**.
+4. Start receiving in SDR++ or another compatible application. Go to **Monitoring**, select the occupied slot and enable auto-refresh. In **Enhanced** mode you can follow the live stream without acquiring the receiver.
 
-**Live monitoring remains available when the receiver is already in use by another application, including SDR++.** With the enhanced service, read-only diagnostics can observe the current stream without selecting the receiver, acquiring a hardware lease or interrupting reception.
+If **Device** shows no free receivers during reception, check **Monitoring → Receiver & slots** for the owner and stream state. To start a separate test on **Device**, release the receiver in the SDR application first.
 
-### 1. Service
+### What each page is for
 
-- Inspect the Windows service state, process ID, executable path, installed API DLL and API version.
-- Read the debug override, file-log and notch configuration paths, and the tail of the service's file log.
-- See the negotiated diagnostics protocol, service build, capabilities and authorization level. A service PID mismatch is reported when detected.
-- Start, stop, restart or resume the service when Windows grants the necessary permissions. Stop and restart actions require confirmation.
-
-### 2. Device
-
-- Discover receivers, inspect their identity and select or release an available device through the standard SDRplay API 3.15.
-- Read and set RF center frequency, sample rate, bandwidth, IF, gain reduction, LNA state, AGC, oscillator mode, decimation, DC/IQ correction, frequency correction (ppm) and supported ADS-B settings.
-- Start, update and stop a test acquisition, with live callback counts for received blocks and samples and API events such as gain changes and overload notifications.
-- When another application owns the receiver, the enhanced service's slot table can report its identity, owner PID and streaming state even if the standard API reports no free devices.
-
-### 3. Monitoring
-
-The fully redesigned v0.2.1 page has direct navigation between five sections, compact tables, explanatory tooltips and expandable diagnostic details.
-
-| Section | Live information |
+| Page | What you can do |
 | --- | --- |
-| Overview | Reception state; hardware RF center and configured sample rate; USB throughput calculated from successive snapshots; delivered blocks/s; cumulative missing samples and losses in the latest interval; host CPU load and physical RAM usage |
-| Receiver & slots | Present and occupied slots, serial numbers, hardware and slot generation, owner PID, lease state, RF bandwidth, IF, gain reduction, LNA, AGC, DC/IQ correction and frequency correction |
-| Stream, USB & DSP | Received, delivered, dropped and discarded blocks; sequence discontinuities and missing samples; read errors; bulk/ISO mode and alternate setting; submitted, completed and retired USB transfers; bytes queued/dropped, overflows, realignments, detailed ISO packet statistics and USB completion codes; available DSP timings and notch activity |
-| Firmware | Firmware identity and advertised features, cached SPI timeouts, EP0 stalls, EEPROM errors, EP1 underruns, reset/suspend/resume counters; detailed register state, firmware counters and firmware log when stopped and supported |
-| Events | Recent localized service events with severity and component/topic information |
+| **Service** | Check the service process, API library and version, diagnostic capabilities and access level. Inspect the file log or restart the service with the required Windows rights. |
+| **Device** | Select an available receiver, tune it, adjust gain, AGC, bandwidth, IF, sampling and decimation. Start a test stream, check callbacks and API events, then stop and release it. |
+| **Monitoring** | Follow missing samples, USB transfers, DSP timings, overload indicators and firmware counters. Export a snapshot to JSON or CSV. |
+| **Logs** | Pause the display, filter by severity, component or slot, search messages and export the filtered view to CSV. |
+| **Configuration** | Inspect firmware and log paths. Edit notch frequencies and bandwidth, validate a draft, apply it or restore defaults. |
+| **Hardware** | Reserve an idle slot for register and firmware diagnostics, inspect the audit trail and manage supported experimental profiles. |
 
-The four live charts track received blocks/s, delivered blocks/s, sequence gaps and ISO packet errors over the last 120 snapshots at approximately one-second intervals. History resets when the monitored stream changes or counters restart.
+### How to read a live stream
 
-The configured sample rate describes the service setting. USB throughput is computed from queued-byte counters. These measurements help investigate transport and DSP behavior during reception. DSP timing is shown when profiling has collected data. Direct firmware queries are deferred during reception to avoid interfering with the active stream.
+- **Rate and losses.** The configured sample rate is the requested setting. The panel calculates USB throughput from successive byte counters. Compare it with missing samples over the same interval. Four charts show received and delivered blocks per second, sequence gaps and ISO packet errors over the last 120 snapshots.
+- **Overload and signal level.** The service measures complete raw blocks before DC correction. Check the RMS and peak levels in dBFS, clipping counts and gain settings. Clipping takes priority over a high level. A front-end warning indicates sustained high input at the maximum gain reduction allowed for the current model, RF band and input port.
+- **Firmware.** While the stream runs, the panel uses cached status and counters. It defers direct firmware queries until reception stops.
+- **Sharing results.** After roughly 30 seconds of continuous auto-refresh, choose **Copy tester report**. The report includes the actual interval, hardware revision, service build, sample rate, USB mode and counter changes. It omits serial numbers, process and lease IDs, local paths, raw logs and RF frequency. Review the report and add your Windows and SDR application versions in the [tester discussion](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions/1).
 
-**Parallel monitoring workflow**
+### Troubleshooting
 
-1. Start receiving in SDR++ or another SDRplay API 3.15-compatible application.
-2. Open RSP Service Panel and check that Service reports **Enhanced** mode.
-3. Open Monitoring, select the occupied receiver slot and enable auto-refresh.
-4. Watch the stream trends and sample-gap counters while reception continues. Export a snapshot for later comparison if needed.
+**API DLL missing after a custom installation?** Run the panel as a standard user. In v0.2.3 it checks the registered service directory, then both registry views for `HKLM\SOFTWARE\SDRplay\Service\API` → `Install_Dir`. It looks for `x64\sdrplay_api.dll` or `x86\sdrplay_api.dll` according to the panel process. Elevated sessions use the registered service location and standard Program Files paths.
 
-**Custom API location.** In a standard user session the panel checks both views of `HKLM\SOFTWARE\SDRplay\Service\API` for `Install_Dir` after the service directory. The x64 build uses `x64` and the x86 build uses `x86`. For an elevated panel, install the API next to the registered service under `API` or in its standard Program Files location.
+**Hardware commands unavailable?** Wait for the receiver to become idle. Run the panel as administrator, refresh the slots, select the receiver and choose **Acquire lease**. A lease belongs to the connection that acquired it. If acquisition fails, the service log distinguishes a failure to open the USB device from a failure to prepare the hardware.
 
-**Overload and signal level** shows RMS and peak levels in dBFS, clipping counts and gain settings for a live stream. The service measures complete raw blocks before DC correction. Repeated clipping takes priority over a high level. The front-end warning requires both gain reduction limits and a sustained high level. It is an estimate based on digital samples. A legacy service can still supply the other monitoring sections.
+**Compatibility mode?** Windows service information, file logs and standard API controls remain available. Check the service build and diagnostic channel on **Service** to find out why Enhanced mode is unavailable.
 
-For community feedback, choose **Copy tester report** after roughly 30 seconds of continuous Enhanced monitoring with auto-refresh enabled. The clipboard report (stable English keys in either UI language) includes installed service version/build, receiver hardware revision, configured sample rate, USB mode and measured counter deltas. It omits serial numbers, process/lease IDs, raw logs, RF frequency and local paths. The actual interval is printed; missing data or an insufficient or interrupted window is marked `unknown`, not zero. A reset, slot/service/rate change, stopped stream or monitoring gap resets the comparison. Review the report before sharing, and add your Windows and SDR application versions manually.
+The Rust panel supports English and Russian and 80–150% scaling. Settings are in `%APPDATA%\OpenRSP\Panel\settings.json` and exports in `%APPDATA%\OpenRSP\Panel\exports`.
 
-A snapshot can be exported to JSON or CSV. Diagnostic lease controls are available in a separate expandable block for authorized users when the slot is idle.
+[Panel guide](tools/service-panel/README.md) · [UI review](docs/panel-review.md) · [Report a bug](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/issues) · [Contributing](CONTRIBUTING.md)
 
-### 4. Logs
-
-- Follow incoming service messages, pause the display, search text and filter by severity, component or receiver slot.
-- Export the filtered entries to CSV, including localized severity and component names.
-- Inspect the file log in Service and the enhanced in-memory diagnostic log when the corresponding capability is available.
-
-### 5. Configuration
-
-- Inspect the active firmware set, firmware locations, log level and notch filter configuration.
-- Enable or disable the notch bank, adjust the bandwidth and edit absolute RF frequencies and offset entries.
-- Validate a draft without saving, apply changes through the service, reload the configuration file or restore built-in defaults with confirmation.
-
-### 6. Hardware
-
-The hardware page exposes low-level diagnostics subject to service capabilities, administrator privileges and device ownership.
-
-For register access, select an idle slot, click **Acquire lease** and wait for the refreshed slot list. A stream in another application can stay active for **Monitoring**. It owns the receiver and prevents an exclusive lease. For an experimental profile, select the receiver through the API and stop streaming before applying changes. The service accepts profile writes only for RSP1 and RSP1A. On RSP1B (hwVer 6), the selected receiver's profile can be read.
-
-| Tool | Purpose |
-| --- | --- |
-| Diagnostic lease | Acquire a time-limited, connection-owned lease on an idle slot; read its actual lifetime and release it early |
-| FwDiag | Read or clear the firmware diagnostic log, run a self-test, and lock/unlock write access where supported |
-| Register access | Read/write registers, batch operations and tuner SPI |
-| EEPROM and bootloader | Read/write EEPROM and request ROM-loader reboot; writes and reboot require explicit confirmation |
-| Experimental profile | Read and apply 14 MHz bandwidth, rates above 10 MS/s, packet formats, I/Q swap, decimator bypass, IF/VCO low-power settings on supported hardware with the stream stopped |
-| Audit | Inspect recent service audit records and export them to JSON |
-
-Experimental profiles are under hardware validation. The v0.2.1 service accepts extended sample-rate requests up to 12.083904 MS/s; [the hardware review](docs/experimental-hardware-review.md) explains the temporary ceiling.
-
-### Access and compatibility
-
-| Mode / level | Available operations |
-| --- | --- |
-| Enhanced, L0 | Read-only service, slot, stream and diagnostic snapshots, logs and events; regular authenticated local users can monitor an active receiver |
-| Enhanced, L1 | Configuration changes, such as notch and logging settings; elevated administrator authorization required |
-| Standard API, L2 | Device selection, tuning and test acquisition through the compatible client DLL; the receiver must be available |
-| Enhanced, L3 | Privileged hardware diagnostics, leases and experimental profiles; elevated administrator authorization and operation-specific firmware, lease and slot conditions apply |
-| Compatibility | Windows service and registry information, file logs and standard API device controls when the enhanced diagnostics channel is unavailable |
-
-The panel uses capability negotiation to determine which diagnostic functions the installed service and firmware offer. Privileged actions are checked by the service, and direct hardware leases require an idle slot. They expire or release associated state on disconnect.
-
-### Launch and export
-
-Open **RSP1 SDR Driver → RSP Service Panel** in the Windows Start menu after installation. The manual package installs the application at `%ProgramFiles%\SDRplay\Panel\rsp-service-panel.exe`.
-
-- User settings — `%APPDATA%\OpenRSP\Panel\settings.json`
-- Diagnostic exports — `%APPDATA%\OpenRSP\Panel\exports`
-- Interface language and scaling — controls at the bottom of the navigation sidebar
-
-The panel source, API and IPC adapters, reusable UI components and domain tests are included in [tools/service-panel](tools/service-panel). See the [panel guide](tools/service-panel/README.md), [design review](docs/panel-review.md), [diagnostics protocol](docs/diag-control.md) and [security review](docs/ipc-security-review.md).
-
-## Driver and firmware
-
-- **USB transport** — ISO and bulk streaming with transfer status, sample-gap detection and firmware counters.
-- **DSP** — portable C++20 with runtime scalar, SSE2 and AVX2 dispatch on x86 and x64. Includes packet unpacking, DC/IQ correction, AGC and decimation.
-- **Spur suppression** — configurable zero-IF notch bank with 231 built-in RF entries and a default bandwidth of 100 Hz. The filter can be disabled or customized.
-- **8051 firmware** — diagnostic vendor requests, bounded timeouts, EP0 recovery and protected EEPROM writes.
-- **Local Diag/Control IPC** — read-only monitoring, administrator-controlled configuration, connection-owned hardware leases and protected service data paths.
-- **Experimental RSP1 profiles** — additional bandwidth and sampling configurations, packet formats and low-power modes. The current development ceiling is 12.083904 MS/s pending resolution of the measured clock-transition regression.
-
-### Compatibility
-
-| Component | Support and validation |
-| --- | --- |
-| Target receiver | RSP1-compatible MSi2500 + MSi001 hardware, USB VID:PID `1DF7:2500` |
-| SDR applications | SDRplay API 3.15-compatible clients; 24 expected DLL exports |
-| USB driver | Windows WinUSB via libusb 1.0.30 |
-| Windows | Native x64 and x86 builds verified; previous setup VM tests used Windows 10 |
-| Other RSP models | Upstream implementations and firmware variants included; hardware validation by this fork is pending |
-| Other platforms | Extended testing pending |
-
-## Installation
-
-1. Download the matching EXE and checksum file from [v0.2.3](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.3). Compare the download's SHA-256 with the published value.
-2. Close SDR applications and the panel, then unplug the receiver. Restore any earlier installation made with this project's Setup wizard before upgrading.
-3. Run Setup as administrator. Keep the optional WinUSB task unchecked if the receiver already has a usable binding.
-4. Reconnect the receiver. Open **RSP1 SDR Driver → RSP Service Panel** from the Start menu and check the service status.
-5. Start your SDR application at a low sample rate and inspect the live Monitoring page.
-
-Setup provides backup and rollback of the runtime files and registry values. Uninstall through Windows Settings → Apps to restore the previous runtime in accordance with the installation guide. The setup and runtime executables are unsigned; the optional WinUSB binding creates a local trusted catalog certificate. See [installation, integrity checks and rollback](packaging/windows/INSTALL.md) before changing an existing installation.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    RF["MSi001 tuner"] --> ADC["MSi2500 + 8051 firmware"]
-    ADC -->|USB I/Q| S["OpenRSP Windows service"]
-    S --> DSP["DSP + notch filter"]
-    DSP --> API["SDRplay API 3.15"]
-    API --> APP["SDR application"]
-    ADC -. firmware telemetry .-> S
-    S <-->|Diag/Control IPC| PANEL["RSP Service Panel"]
-```
-
-The service owns the USB receiver and publishes processed I/Q via the client API. The panel uses a separate local diagnostics and control channel. Privileged actions are subject to service authorization. See [architecture](docs/architecture.md) and [IPC protocol](docs/diag-control.md).
-
-## Validation
-
-### Release checks
-
-| Test | Result |
-| --- | --- |
-| Windows service, API and WinUSB helper | x64 and x86 builds passed; 24 DLL exports verified |
-| v0.2.3 | 54 Rust tests and six offline C++ suites passed per architecture. Both panels detected an RSP1 via the existing service. |
-| v0.2.2 Rust panel | 31 domain tests passed; workspace type-check passed for Windows x64/x86; physical receiver and installer runtime validation remain open |
-| v0.2.1 Rust panel | 41 workspace tests passed per architecture; formatting and Clippy passed |
-| v0.2.1 packages | Native installer and ZIP for both architectures; all six release files verified against GitHub SHA-256 digests |
-| Firmware | DIAG=1 and DIAG=2 images rebuilt; all six hashes verified |
-| Offline FwDiag, NotchBank and Diag IPC | Passed in v0.2.0 |
-| SIMD equivalence | Zero mismatches over 2,000 blocks per rate at 2, 6, 8 and 10 MS/s on both architectures |
-| Setup and rollback | Windows 10 x64/x86 VM tests passed for v0.1.1 |
-
-### Physical receiver measurements
-
-The following measurements were recorded on one RSP1-compatible receiver with earlier installed service builds.
-
-| Experiment | Observation |
-| --- | --- |
-| 6 MS/s bulk, SDR++ running, 30 s read-only monitoring | 178,686 additional blocks, 90 missing samples, no diagnostic read errors |
-| 12 MS/s bulk, experimental 14 MHz profile, 8 s | 11.992 MS/s measured; 708 missing samples; no resets |
-| 10 MS/s, 15 s ISO versus bulk | 384,600 versus 1,278 missing samples |
-| 15.95 MS/s bulk, 60 s | Incorrect subsequent sampling rates observed after this experiment |
-
-The updated service restricts rates above 12.083904 MS/s while the rate-transition defect is investigated. The revised service requires hardware retesting from a cold start. Periodic ISO gaps, remaining bulk losses and the final visual review of the redesigned panel are also open. The new IPC hardening has offline test coverage; legacy shared-memory IPC still requires security review for multi-user deployment.
-
-Full results and test conditions are in [validation](docs/validation.md), [experimental hardware review](docs/experimental-hardware-review.md), [streaming stability](docs/stability.md), [DSP measurements](docs/dsp.md) and [IPC security review](docs/ipc-security-review.md).
-
-## Build from source
-
-The repository includes C++20 service and API sources, C/assembly firmware, a Rust GUI workspace, test harnesses and Windows packaging scripts.
-
-### Driver and firmware
-
-Install PowerShell 7, CMake, Ninja, MinGW-w64 with POSIX threads, SDCC and binutils. From the repository root, use the matching compiler paths for a dual-architecture build.
-
-```powershell
-pwsh -NoProfile -File scripts/build-windows.ps1 -Architecture all `
-    -CompilerBinX64 'C:\toolchains\mingw64\bin' `
-    -CompilerBinX86 'C:\toolchains\mingw32\bin'
-```
-
-### Control panel
+<details>
+<summary>Build and test the Rust panel</summary>
 
 Install the pinned Rust MSVC toolchain, Visual Studio Build Tools and Windows SDK.
 
@@ -242,26 +80,138 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --locked -p panel-app
 ```
 
-Build outputs are stored under `build/`. The driver build does not install or restart the Windows service. See the [development guide](docs/development.md), [offline tests](analysis/tests/README.md) and [corresponding-source rebuild instructions](packaging/windows/SOURCE.md).
+</details>
 
-## Documentation
+## Windows service
 
-| Topic | Guide |
+The service receives USB packets through libusb and WinUSB. It unpacks the samples, corrects DC and I/Q imbalance, applies AGC and low-IF conversion, and decimates the stream before delivering I/Q through `sdrplay_api.dll`. It selects scalar, SSE2 or AVX2 processing at runtime. The zero-IF notch bank includes 231 built-in RF entries and a default bandwidth of 100 Hz. [Signal processing and measurements](docs/dsp.md)
+
+```mermaid
+flowchart LR
+    RX["MSi001 tuner"] --> ADC["MSi2500 bridge"]
+    ADC -->|USB samples| S["Windows service"]
+    S -->|Processed I/Q| DLL["sdrplay_api.dll"]
+    DLL --> APP["SDR application"]
+    S <-->|Diag/Control| PANEL["RSP Service Panel"]
+```
+
+### New service API
+
+The [SDRplay API 3.15 client DLL](sources/openrsp-3.15.2-49-src/cmake/sdrplay_api.def) retains all 24 exports used by existing SDR clients. The panel and other local tools use a separate **Diag/Control IPC v2** channel. The [wire protocol](sources/openrsp-3.15.2-49-src/include/diag_ipc_v2.h) is version **1.1** on the local named pipe `\\.\pipe\OpenRSP.Control.v1`. The table lists all 32 requests. Add the common `DIAG_OP_` prefix to find each constant in the C header.
+
+**L0** provides read access for authenticated local users. **L1** settings and **L3** hardware controls require an elevated administrator. A **lease** reserves a free receiver for one connection and slot generation. The default lease lasts 60 seconds and the maximum is five minutes. An **unlock** grants a further 30 seconds for protected operations.
+
+| Request | Access | What the service does |
+| --- | --- | --- |
+| `HELLO` | L0 | Negotiate the protocol version and features. The welcome reply includes the service build, capabilities and access level. |
+| `GET_SERVICE_SNAPSHOT`, `GET_SLOTS` | L0 | Check uptime and process ID. List receivers, slot generations, owners and active streams. |
+| `GET_DEVICE_SNAPSHOT` | L0 | Read tuning, gain, overload, stream, USB and DSP measurements for one slot, plus available firmware diagnostics. |
+| `GET_LOG_RING`, `GET_AUDIT_TAIL` | L0 | Read recent service messages or the audit trail of hardware and configuration requests. |
+| `SUBSCRIBE`, `UNSUBSCRIBE` | L0 | Start or stop delivery of selected events, such as slot ownership or service state changes. |
+| `GET_CONFIG_SNAPSHOT`, `GET_NOTCH_CONFIG` | L0 | Read active settings, notch bandwidth and lists of RF frequencies and offsets. |
+| `GET_POLICY_INFO` | L0 | Check the access level, service capabilities, default lease duration and unlock timeout. |
+| `SET_LOG_LEVEL`, `CLEAR_LOG_RING`, `SET_LOG_FILE_PATH` | L1 | Change log verbosity, clear the in-memory service log or set a log file under the protected service directory. |
+| `RELOAD_NOTCH_CONFIG`, `APPLY_CONFIG` | L1 | Reload the notch file, check a draft in a dry run, apply changes or restore defaults. |
+| `ACQUIRE_EXCLUSIVE_LEASE`, `RELEASE_EXCLUSIVE_LEASE` | L3 | Reserve an idle receiver for this connection and obtain a time limit, or release it early. |
+| `FWDIAG_LOG_GET`, `FWDIAG_LOG_CLEAR`, `FWDIAG_SELFTEST` | L3 + lease | Read or clear the firmware log, or run the firmware self-test when supported. |
+| `FWDIAG_UNLOCK`, `FWDIAG_LOCK` | L3 + lease | Open or close a time-limited session for protected operations on the leased receiver. |
+| `GET_EXPERIMENTAL`, `SET_EXPERIMENTAL` | L3 + API selection | Read the selected receiver’s experimental profile. Write changes on RSP1 or RSP1A with streaming stopped. |
+| `RDREG`, `WREG`, `SPI_TUNER` | L3 + lease | Read or write a bridge register, or send a tuner SPI transaction. |
+| `BATCH_WREG` | L3 + lease + unlock | Run one to seven prepared register writes in a single request on supported firmware. |
+| `EEPROM_READ` | L3 + lease | Read a bounded EEPROM range. |
+| `EEPROM_WRITE`, `REBOOT_TO_LOADER` | L3 + lease + unlock + confirmation | Write a bounded EEPROM range or restart the bridge in its ROM loader. |
+
+**Read-only monitoring.** Send `HELLO`, then `GET_SLOTS`. Use the slot ID and generation from the reply in `GET_DEVICE_SNAPSHOT`. Refresh the slot list on a generation mismatch. This sequence works while a different application is receiving. A client that needs exclusive access must wait for an idle slot and request its own lease.
+
+**What changed in v0.2.3?** `GET_DEVICE_SNAPSHOT` gained an optional overload section. A client requests it by setting `DIAG_CAP_MASK(DIAG_CAP_OVERLOAD_DIAG)` in `desired_features` during `HELLO`. The service keeps the 712-byte layout for existing clients and appends 80 bytes for clients that opt in. The panel accepts both 712 and 792 bytes. It checks the section mask and `DIAG_OVERLOAD_FLAG_VALID` before displaying levels.
+
+**Events.** Subscribe to the topics you need. The header defines seven event codes (`0x8001`–`0x8007`) for service, slot, receiver and firmware state, policy changes, alerts and new log entries.
+
+[Protocol and profiles](docs/diag-control.md) · [Request handlers](sources/openrsp-3.15.2-49-src/src/service/diag/DiagService.cpp) · [Rust client](tools/service-panel/crates/panel-backend/src/diag_ipc/client.rs) · [IPC security review](docs/ipc-security-review.md)
+
+### USB transport and experimental profiles
+
+The SDR application chooses bulk or isochronous (ISO) transfers before initializing the stream. Bulk is the default. The panel displays the active mode and alternate setting. See [USB mode selection](docs/diag-control.md#usb-transfer-mode) for the ISO benchmark.
+
+To change an experimental profile, select the receiver through the regular API and stop the stream. The service accepts profile writes on **RSP1 and RSP1A**. For **RSP1B** (`hwVer=6`), the panel can read the profile of a selected receiver. Options include 14 MHz bandwidth, additional packet formats, I/Q swap, decimator bypass and low-power modes. The service caps the rate at **12.083904 MS/s** after a higher-rate test left subsequent streams at the wrong sample rate.
+
+### What has been tested
+
+The maintainer confirmed operation with a physical receiver for v0.2.3. On both x64 and x86, all 54 Rust tests and six offline C++ suites passed. Both panel builds detected an RSP1 through the installed service. The [RSP1B lease error](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions/1) still needs confirmation on the affected receiver.
+
+| Earlier RSP1 measurements | Result |
 | --- | --- |
-| Windows setup and rollback | [Installation guide](packaging/windows/INSTALL.md) · [Installer validation](docs/windows-installer.md) |
-| Control panel | [User and developer guide](tools/service-panel/README.md) · [Panel review](docs/panel-review.md) |
-| Architecture and IPC | [Architecture](docs/architecture.md) · [Diag/Control protocol](docs/diag-control.md) · [Security review](docs/ipc-security-review.md) |
-| Signal processing and firmware | [DSP](docs/dsp.md) · [Firmware](docs/firmware.md) · [Stability](docs/stability.md) |
-| Development and research | [Build and tests](docs/development.md) · [Hardware review](docs/experimental-hardware-review.md) · [Roadmap](docs/ROADMAP.md) |
+| 6 MS/s bulk, SDR++ running, 30 s read-only monitoring | 178,686 additional blocks, 90 missing samples, no diagnostic read errors |
+| 10 MS/s, 15 s ISO versus bulk | 384,600 versus 1,278 missing samples |
+| 12 MS/s bulk, experimental 14 MHz profile, 8 s | 11.992 MS/s measured; 708 missing samples; no resets |
 
-## Community, testing and contributions
+[Validation by version](docs/validation.md) · [USB stability](docs/stability.md) · [Experimental profiles](docs/experimental-hardware-review.md) · [Installer tests](docs/windows-installer.md)
 
-Have an RSP1-compatible receiver? Join the [Windows tester discussion](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions/1) and share your experience with live monitoring while your SDR application is receiving.
+<details>
+<summary>Build the Windows service and client DLLs</summary>
 
-- [Discussions](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions) — questions, feedback, feature ideas and test results.
-- [Issue tracker](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/issues) — reproducible bugs, with receiver model, OS, service/firmware version, requested and measured rates, USB mode and relevant diagnostics.
-- [Contributing guide](CONTRIBUTING.md) — source changes, reproducible measurements and test requirements.
+Install PowerShell 7, CMake, Ninja, MinGW-w64 with POSIX threads, SDCC and binutils. From the repository root, use the matching compiler paths for a dual-architecture build.
 
-## License
+```powershell
+pwsh -NoProfile -File scripts/build-windows.ps1 -Architecture all `
+    -CompilerBinX64 'C:\toolchains\mingw64\bin' `
+    -CompilerBinX86 'C:\toolchains\mingw32\bin'
+```
 
-This independent OpenRSP-derived project is distributed under [GPL-3.0 or later](LICENSE). Upstream notices and third-party attributions are listed in [NOTICE.md](NOTICE.md).
+Build outputs go to `build/`. This command also builds the release firmware and leaves the installed service running. See [development](docs/development.md), [offline tests](analysis/tests/README.md) and [corresponding source](packaging/windows/SOURCE.md).
+
+</details>
+
+## Firmware
+
+The MSi2500 runs an 8051 program that handles USB control requests, programs the bridge and tuner, and sends samples to the host. The [service loader](sources/openrsp-3.15.2-49-src/src/service/Firmware.cpp) selects the image for the detected hardware, checks its size and verifies its SHA-256 against `manifest.sha256` before uploading it to RAM. EEPROM writes use a separate request.
+
+### Changes to the OpenRSP firmware
+
+These changes describe the fork relative to upstream OpenRSP. Versions v0.2.2 and v0.2.3 use the same 8051 source and build settings. The Windows service computes the new overload measurements.
+
+| Area | What changed | Effect |
+| --- | --- | --- |
+| [SPI and EEPROM](sources/openrsp-3.15.2-49-src/firmware/src/spi.c) | Added time limits to hardware waits and counted failures. | The host can distinguish a tuner timeout from an EEPROM failure using the diagnostic counters. |
+| [USB control endpoint EP0](sources/openrsp-3.15.2-49-src/firmware/src/ep0.c) | Check request fields and clear pending transfer state after a stall, an interrupted setup or a USB reset. | The next request can start cleanly after an interrupted EEPROM operation. |
+| [EEPROM access](sources/openrsp-3.15.2-49-src/firmware/src/ep0.c) | Moved byte transfers from the USB interrupt handler to the main loop. | The controller can handle USB events between bytes. |
+| [Sample endpoint EP1](sources/openrsp-3.15.2-49-src/firmware/src/stream.c) | Disarm the stream before changing the interface, clear stale FIFO state and start the packetizer before enabling the sample interrupt. | A new transfer mode starts with a clean endpoint. The host can inspect underrun and reset counters. |
+| [Suspend and resume](sources/openrsp-3.15.2-49-src/firmware/src/usb_isr.c) | Save the stream state at suspend and rearm reception on resume only if it was active. | An idle receiver stays idle across the same power transition. |
+| [Protected commands](sources/openrsp-3.15.2-49-src/firmware/src/vendor.c) | Require an explicit unlock for CPU restart, XDATA writes and EEPROM writes. A USB reset clears the session. | The guard helps prevent accidental writes. The service authorizes the caller. |
+
+### Diagnostics in the release and extended builds
+
+The Windows requests in the service table travel over the named pipe. The codes below are USB vendor requests between the service and the bridge. For example, the service uses `GET_STATS` to populate firmware counters in `GET_DEVICE_SNAPSHOT`. Reading the snapshot during reception uses the cached values.
+
+**The v0.2.3 installers ship `DIAG=1`.** Read `GET_INFO` and check the feature bits before using an optional command. Look for signature `0xD1` and protocol version `1`. The USB version descriptor is shared across builds.
+
+| Build | USB request | Result |
+| --- | --- | --- |
+| Both | `0x4C` GET_INFO | Protocol version and supported features, 12 bytes |
+| Both | `0x4D` GET_STATUS | Current bridge and USB status, 18 bytes |
+| Both | `0x4E` GET_STATS | EP0 stalls, SPI timeouts, EEPROM errors, resets, suspend and resume events, and EP1 ISO underruns, 24 bytes |
+| `DIAG=2` | `0x4F` GET_LOG | Read the 32-byte event log or clear it |
+| `DIAG=2` | `0x50` SELF_TEST | Return separate masks for tests that passed and tests that ran |
+| `DIAG=2` | `0x51` BATCH | Execute one to seven prepared bridge register writes |
+| Both | `0x5B`, `0x5C` | Open or close the guard for protected firmware requests. A USB reset also closes it. |
+
+### Build and verify the images
+
+The packaged build uses `DIAG=1`, EEPROM write support, profiling off and the fast assembly path. The standalone script defaults to `DIAG=2`. To reproduce the release settings, run the following command at the repository root.
+
+```powershell
+pwsh -NoProfile -File scripts/build-firmware.ps1 -Variant all -Diag 1 -EepromWrite 1 -Profile 0 -AsmFast 1 -OutDir build/firmware/diag1
+```
+
+| SDCC 4.6 build | `fw_common.bin` | `fw_rsp1.bin` | `fw_rspduo.bin` |
+| --- | ---: | ---: | ---: |
+| `DIAG=1` (release) | 5,409 B | 5,285 B | 5,391 B |
+| `DIAG=2` (extended diagnostics) | 6,120 B | 5,996 B | 6,102 B |
+
+Each image must fit in **6,144 bytes**. The largest extended image leaves only **24 bytes** free. Keep each set of three images with its own `manifest.sha256`. Timer0 profiling is disabled at runtime on the tested bridge because the timer was unavailable. Hardware checks in this fork have focused on RSP1.
+
+[Firmware protocol](docs/firmware.md) · [8051 source](sources/openrsp-3.15.2-49-src/firmware/src) · [USB definitions](sources/openrsp-3.15.2-49-src/firmware/src/include/diag.h) · [Service decoder](sources/openrsp-3.15.2-49-src/src/core/device/common/FwDiag.h)
+
+---
+
+This independent fork of OpenRSP 3.15.2-49 is distributed under [GPL-3.0 or later](LICENSE). See [attribution](NOTICE.md) and the [roadmap](docs/ROADMAP.md).
