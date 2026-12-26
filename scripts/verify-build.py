@@ -34,6 +34,10 @@ def check_pe(directory, machine):
         try:
             if pe.FILE_HEADER.Machine != machine:
                 raise ValueError(f"Unexpected architecture: {path}")
+            imports = {entry.dll.decode("ascii").lower() for entry in pe.DIRECTORY_ENTRY_IMPORT}
+            unexpected = sorted(lib for lib in imports if lib.startswith(("libwinpthread", "libgcc_s", "libstdc++")))
+            if unexpected:
+                raise ValueError(f"{path} requires a MinGW runtime DLL: {', '.join(unexpected)}")
             if name.endswith(".dll"):
                 exports = {symbol.ordinal: symbol.name for symbol in pe.DIRECTORY_ENTRY_EXPORT.symbols}
                 if exports != expected_exports(machine):

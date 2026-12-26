@@ -3,6 +3,7 @@
 pub mod diag_ipc;
 pub mod export;
 pub mod host;
+mod install_security;
 pub mod logs;
 pub mod ports;
 pub mod scm;

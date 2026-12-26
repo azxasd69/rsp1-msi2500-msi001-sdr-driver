@@ -30,8 +30,9 @@ where
             match cmd {
                 ApiCmd::Shutdown => break,
                 ApiCmd::Refresh => {
+                    let result = backend.scan();
                     let dll = backend.dll_path();
-                    match backend.scan() {
+                    match result {
                         Ok((ver, devices)) => {
                             let _ = ev_tx.send(ApiEvent::Scanned {
                                 dll,

@@ -58,7 +58,7 @@ If **Device** shows no free receivers during reception, check **Monitoring → R
 
 ### Troubleshooting
 
-**API DLL missing after a custom installation?** Run the panel as a standard user. In v0.2.3 it checks the registered service directory, then both registry views for `HKLM\SOFTWARE\SDRplay\Service\API` → `Install_Dir`. It looks for `x64\sdrplay_api.dll` or `x86\sdrplay_api.dll` according to the panel process. Elevated sessions use the registered service location and standard Program Files paths.
+**Custom SDRplay API installation.** The panel now reads `Install_Dir` at `HKLM\SOFTWARE\SDRplay\Service\API` before guessing a DLL path from the service. It checks both registry views and appends `x64\sdrplay_api.dll` or `x86\sdrplay_api.dll` according to the panel architecture. A versioned install directory such as `F:\Radio Tools\SDRplay\APIs\v3.15` is already the API root. The Service page shows the file that loaded successfully. See [DLL troubleshooting](docs/development.md#custom-api-installations) for error 126 and elevated sessions.
 
 **Hardware commands unavailable?** Wait for the receiver to become idle. Run the panel as administrator, refresh the slots, select the receiver and choose **Acquire lease**. A lease belongs to the connection that acquired it. If acquisition fails, the service log distinguishes a failure to open the USB device from a failure to prepare the hardware.
 

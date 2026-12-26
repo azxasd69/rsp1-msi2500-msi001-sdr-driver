@@ -8,7 +8,8 @@ use panel_domain::domain::{ServiceControlAccess, ServiceStatus};
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
-    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
+    RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx,
@@ -261,7 +262,7 @@ pub(crate) fn read_registry_string_view(subkey: &str, value: &str, view: u32) ->
                 HKEY_LOCAL_MACHINE,
                 sk.as_ptr(),
                 v.as_ptr(),
-                RRF_RT_REG_SZ | view,
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | view,
                 std::ptr::null_mut(),
                 buf.as_mut_ptr() as *mut c_void,
                 &mut size,

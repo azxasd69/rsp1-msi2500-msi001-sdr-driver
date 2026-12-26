@@ -428,8 +428,37 @@ unsafe fn read_params_view(dev: *mut c_void, rx_a: *mut c_void) -> DeviceParamsV
 }
 
 impl Api {
+    pub fn load_installed(selected: &mut PathBuf) -> Result<Self, String> {
+        let elevated = process_elevated();
+        let candidates = dll_candidates(elevated);
+        selected.clear();
+        let mut errors = Vec::new();
+        for path in &candidates {
+            if !path.is_file() {
+                continue;
+            }
+            match Self::load(path) {
+                Ok(api) => {
+                    selected.clone_from(path);
+                    return Ok(api);
+                }
+                Err(error) => {
+                    if errors.is_empty() {
+                        selected.clone_from(path);
+                    }
+                    errors.push(error);
+                }
+            }
+        }
+        Err(if errors.is_empty() {
+            missing_dll(&candidates, elevated)
+        } else {
+            errors.join("\n")
+        })
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
-        if !path.is_absolute() {
+        if !path.is_absolute() || path.as_os_str().encode_wide().any(|w| w == 0) {
             return Err("Не найден установленный SDRplay API (абсолютный путь обязателен)".into());
         }
         let wide: Vec<u16> = path
@@ -445,10 +474,18 @@ impl Api {
             )
         };
         if module.is_null() {
+            let error = std::io::Error::last_os_error();
+            let hint = match error.raw_os_error() {
+                Some(126) if path.is_file() => {
+                    " The file exists. Check its dependent DLLs in the API directory and System32."
+                }
+                Some(126) => " Check the file path and Install_Dir.",
+                Some(193) => " Check that the DLL matches the panel architecture.",
+                _ => "",
+            };
             return Err(format!(
-                "не удалось загрузить {}: {}",
-                path.display(),
-                std::io::Error::last_os_error()
+                "не удалось загрузить {} ({API_ARCH}): {error}.{hint}",
+                path.display()
             ));
         }
         // Инвариант: T — указатель на функцию C ABI (размер равен размеру FARPROC).
@@ -773,70 +810,102 @@ fn api_dll_path(root: &str, arch: &str) -> Option<PathBuf> {
     Some(path.join(arch).join("sdrplay_api.dll"))
 }
 
-/// Elevated panels only load the installed API. On a non-elevated development
-/// process, an explicit absolute override or a side-by-side DLL is also supported.
-pub fn locate_dll() -> PathBuf {
-    let elevated = process_elevated();
-    let arch = if cfg!(target_pointer_width = "64") {
-        "x64"
+const API_ARCH: &str = if cfg!(target_pointer_width = "64") {
+    "x64"
+} else {
+    "x86"
+};
+const API_NAME: &str = "sdrplay_api.dll";
+
+fn service_directory(image: &str) -> Option<PathBuf> {
+    let line = image.trim();
+    let exe = if let Some(quoted) = line.strip_prefix('"') {
+        quoted.split_once('"')?.0
     } else {
-        "x86"
+        line
     };
-    let build_arch = if cfg!(target_pointer_width = "64") {
-        "win64"
-    } else {
-        "win32"
-    };
-    let mut candidates = Vec::new();
+    let path = Path::new(exe);
+    if !path.is_absolute()
+        || !path
+            .file_name()?
+            .eq_ignore_ascii_case("sdrplay_apiService.exe")
+    {
+        return None;
+    }
+    Some(path.parent()?.to_owned())
+}
+
+// The vendor installs versioned API roots next to the service, while this
+// project's installer uses <service>\API. The install root already includes
+// the vendor's version: never strip it or append another API component.
+fn installed_candidates(
+    arch: &str,
+    elevated: bool,
+    image: Option<&str>,
+    roots: impl IntoIterator<Item = String>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let service = image.and_then(service_directory);
+    for root in roots {
+        let Some(path) = api_dll_path(root.trim().trim_matches('"'), arch) else {
+            continue;
+        };
+        // An elevated process must never accept an arbitrary writable HKLM target.
+        let service_owned = service.as_ref().is_some_and(|dir| {
+            let root = path.parent().and_then(Path::parent);
+            root == Some(dir.as_path()) || root == Some(dir.join("API").as_path())
+        });
+        if elevated && !service_owned && !crate::install_security::protected_install(&path) {
+            continue;
+        }
+        paths.push(path);
+    }
+    if let Some(dir) = service {
+        paths.push(dir.join("API").join(arch).join(API_NAME));
+        let direct = dir.join(arch).join(API_NAME);
+        if !elevated || crate::install_security::protected_install(&direct) {
+            paths.push(direct);
+        }
+    }
+    paths
+}
+
+fn dll_candidates(elevated: bool) -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Registry::{RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY};
     if !elevated {
         if let Some(path) = std::env::var_os("SDRPLAY_API_DLL").map(PathBuf::from) {
             if path.is_absolute() {
-                return path;
+                return vec![path];
             }
         }
     }
-    // The registered service's exact executable path identifies the active
-    // installation even from a WOW64 process. It is an HKLM service setting.
-    if let Some(image) = crate::scm::service_image_path() {
-        let path = PathBuf::from(image.trim().trim_matches('"'));
-        if path.is_absolute()
-            && path
-                .file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case("sdrplay_apiService.exe"))
-        {
-            if let Some(dir) = path.parent() {
-                candidates.push(dir.join("API").join(arch).join("sdrplay_api.dll"));
-            }
-        }
-    }
-    // The vendor API can live outside the service directory. Registry paths
-    // may point into user-writable locations, so keep elevated loading restricted.
-    if !elevated {
-        use windows_sys::Win32::System::Registry::{RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY};
-        for view in [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY] {
-            if let Some(path) = crate::scm::read_registry_string_view(
-                r"SOFTWARE\SDRplay\Service\API",
-                "Install_Dir",
-                view,
-            )
-            .and_then(|root| api_dll_path(&root, arch))
-            {
-                candidates.push(path);
-            }
-        }
-    }
+    let views = if cfg!(target_pointer_width = "64") {
+        [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY]
+    } else {
+        [RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY]
+    };
+    let roots = views.into_iter().filter_map(|view| {
+        crate::scm::read_registry_string_view(r"SOFTWARE\SDRplay\Service\API", "Install_Dir", view)
+    });
+    let image = crate::scm::service_image_path();
+    let mut candidates = installed_candidates(API_ARCH, elevated, image.as_deref(), roots);
     // A native x64 installation also carries the x86 DLL for WOW64 clients.
     for id in [&FOLDERID_ProgramFilesX64, &FOLDERID_ProgramFiles] {
         if let Some(dir) = known_folder(id) {
             candidates.push(
                 dir.join("SDRplay")
                     .join("API")
-                    .join(arch)
+                    .join(API_ARCH)
                     .join("sdrplay_api.dll"),
             );
         }
     }
     if !elevated {
+        let build_arch = if cfg!(target_pointer_width = "64") {
+            "win64"
+        } else {
+            "win32"
+        };
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 candidates.push(dir.join("sdrplay_api.dll"));
@@ -844,12 +913,31 @@ pub fn locate_dll() -> PathBuf {
             }
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|p| seen.insert(p.clone()));
     candidates
+}
+
+fn first_installed(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| p.is_file()).cloned()
+}
+
+pub fn locate_dll() -> PathBuf {
+    first_installed(&dll_candidates(process_elevated())).unwrap_or_default()
+}
+
+fn missing_dll(candidates: &[PathBuf], elevated: bool) -> String {
+    let tried = candidates
         .iter()
-        .find(|p| p.is_file())
-        .cloned()
-        .or_else(|| candidates.into_iter().next())
-        .unwrap_or_else(|| PathBuf::from("installed SDRplay API unavailable"))
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let hint = if elevated {
+        " Run without elevation to check a custom Install_Dir if its permissions cannot be verified."
+    } else {
+        ""
+    };
+    format!("SDRplay API ({API_ARCH}): sdrplay_api.dll not found. Check HKLM Install_Dir in both registry views. Searched: {tried}.{hint}")
 }
 
 fn process_elevated() -> bool {
@@ -985,7 +1073,8 @@ impl DeviceBackend for SdrplayBackend {
     fn scan(&mut self) -> Result<(f32, Vec<DeviceInfo>), String> {
         let result = (|| -> Result<(f32, Vec<DeviceT>), String> {
             if self.api.is_none() {
-                let mut a = Api::load(&self.dll_path)?;
+                // A user may install or repair the API while the panel stays open.
+                let mut a = Api::load_installed(&mut self.dll_path)?;
                 a.open()?;
                 self.api = Some(a);
             }
@@ -1275,5 +1364,59 @@ mod install_tests {
         ] {
             assert!(api_dll_path(root, "x64").is_none());
         }
+    }
+    #[test]
+    fn install_dir_beats_inferred_service_location_on_both_architectures() {
+        let image = r#""F:\Radio Tools\SDRplay\APIs\sdrplay_apiService.exe" --service"#;
+        let root = r"F:\Radio Tools\SDRplay\APIs\v3.15";
+        for arch in ["x86", "x64"] {
+            let paths = installed_candidates(arch, false, Some(image), [root.to_owned()]);
+            assert_eq!(paths[0], Path::new(root).join(arch).join(API_NAME));
+            assert_eq!(
+                paths[1],
+                Path::new(r"F:\Radio Tools\SDRplay\APIs\API")
+                    .join(arch)
+                    .join(API_NAME)
+            );
+        }
+    }
+
+    #[test]
+    fn stale_first_view_and_missing_service_do_not_mask_the_other_view() {
+        let base = std::env::temp_dir().join(format!("SDRplay API {}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let version = base.join("APIs").join("v3.15");
+        let roots = [&base.join("missing"), &version].map(|p| p.to_string_lossy().into_owned());
+        let paths = installed_candidates(API_ARCH, false, None, roots);
+        let expected = version.join(API_ARCH).join(API_NAME);
+        assert!(first_installed(&paths).is_none());
+        std::fs::create_dir_all(expected.parent().unwrap()).unwrap();
+        std::fs::write(&expected, b"not a PE file").unwrap();
+        let failures =
+            installed_candidates(API_ARCH, false, None, [base.to_string_lossy().into_owned()]);
+        assert_eq!(failures.len(), 1);
+        assert!(first_installed(&failures).is_none());
+        assert!(missing_dll(&failures, false).contains(failures[0].to_string_lossy().as_ref()));
+        assert_eq!(first_installed(&paths), Some(expected.clone()));
+        let err = Api::load(&expected).err().unwrap();
+        assert!(err.contains("193") && err.contains(API_ARCH), "{err}");
+        std::fs::remove_file(&expected).unwrap();
+        std::fs::remove_dir(expected.parent().unwrap()).unwrap();
+        std::fs::remove_dir(&version).unwrap();
+        std::fs::remove_dir(version.parent().unwrap()).unwrap();
+        std::fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn elevated_uses_the_registered_service_layout_and_ignores_unrelated_paths() {
+        let service = r"C:\Radio Tools\sdrplay_apiService.exe";
+        let paths =
+            installed_candidates("x64", true, Some(service), [r"F:\Missing\Radio".to_owned()]);
+        assert_eq!(
+            paths.first().unwrap(),
+            &PathBuf::from(r"C:\Radio Tools\API\x64\sdrplay_api.dll")
+        );
+        assert!(!paths.iter().any(|p| p.starts_with(r"F:\Missing")));
+        assert!(service_directory(r#"C:\fake\sdrplay_apiService.exe.bak"#).is_none());
     }
 }

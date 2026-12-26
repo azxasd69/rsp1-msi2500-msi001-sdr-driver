@@ -128,6 +128,48 @@ function(sdrplay_windows_client_lib tgt)
 endfunction()
 
 function(sdrplay_windows_finalize)
+  # FindThreads can report libc pthreads for MinGW even though GCC's POSIX
+  # libstdc++ needs winpthreads. Resolve the archive with this target compiler:
+  # a different MinGW on PATH may implement a different time_t ABI.
+  if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-file-name=libwinpthread.a
+      OUTPUT_VARIABLE _winpthread OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(IS_ABSOLUTE "${_winpthread}" AND EXISTS "${_winpthread}")
+      get_filename_component(_winpthread "${_winpthread}" REALPATH)
+      message(STATUS "Windows: static winpthreads from ${_winpthread}")
+      target_link_libraries(sdrplay_platform PUBLIC "${_winpthread}")
+    else()
+      # GCC's native Win32 thread model may have no winpthreads at all.
+      set(_winpthread "")
+    endif()
+
+    include(CMakePushCheckState)
+    include(CheckCXXSourceCompiles)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_LINK_OPTIONS -static)
+    set(CMAKE_REQUIRED_LIBRARIES Threads::Threads "${_winpthread}")
+    # Recheck on configure so a replaced archive cannot leave a stale success.
+    unset(SDRPLAY_STATIC_TIMED_WAIT CACHE)
+    check_cxx_source_compiles([=[
+      #include <chrono>
+      #include <condition_variable>
+      #include <mutex>
+      int main(int argc, char **) {
+        std::condition_variable cv;
+        std::mutex mutex;
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait_for(lock, std::chrono::milliseconds(argc));
+      }
+    ]=] SDRPLAY_STATIC_TIMED_WAIT)
+    cmake_pop_check_state()
+    if(NOT SDRPLAY_STATIC_TIMED_WAIT)
+      message(FATAL_ERROR
+        "MinGW cannot statically link std::condition_variable::wait_for. "
+        "Check the CMake link test for pthread_cond_timedwait64. Use g++, "
+        "pthread.h and libwinpthread.a from one matching MinGW-w64 distribution "
+        "and architecture, then configure in a clean build directory.")
+    endif()
+  endif()
   target_link_libraries(sdrplay_platform PUBLIC advapi32)
   # The API header defaults _SDRPLAY_DLL_QUALIFIER to __declspec(dllimport) on _WIN32; the
   # implementation must not see that (exports come from the .def, not from dllexport).

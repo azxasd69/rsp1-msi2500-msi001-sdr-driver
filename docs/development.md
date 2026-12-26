@@ -14,6 +14,38 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Architecture all -CompilerBinX6
 
 The script generates firmware under `build/firmware/diag1` and configures CMake to use that generated directory. Windows DLLs and services are written to `build/windows/x64` and `build/windows/x86`. The default service and DSP targets are baseline builds, with architecture-specific SIMD files and runtime dispatch. No proprietary API headers or existing firmware images are needed to compile.
 
+### Custom API installations
+
+The Windows API installer writes `Install_Dir` under `HKLM\SOFTWARE\SDRplay\Service\API`. Both `REG_SZ` and `REG_EXPAND_SZ` are supported. The panel checks the registry view matching the process first, then the other view. The x86 process always appends `x86\sdrplay_api.dll`, even when the path came from the 64-bit view. It also checks the registered service layout and Program Files. If a candidate fails to load or lacks a required export, the panel tries the remaining candidates and reports the working path. If all fail, inspect the individual error messages.
+
+For v0.2.3 or to test a specific DLL, start a new **non-elevated** PowerShell session in the panel directory. Replace the example with the absolute path to the matching installed DLL.
+
+```powershell
+$env:SDRPLAY_API_DLL = 'F:\Radio Tools\SDRplay\APIs\v3.15\x64\sdrplay_api.dll'
+.\rsp-service-panel.exe --selftest
+```
+
+This override selects a single file until you remove it or close this shell. An elevated panel ignores the override and files next to the executable. It accepts custom registry locations outside the registered service layout only when the file and installation directories pass the ownership and access checks. Run the ordinary panel first if a custom location was excluded.
+
+- **Missing file:** compare the reported paths with both registry views. Correct the installation and refresh the device list.
+- **Error 126 with a file present:** inspect its dependencies with `dumpbin /dependents` or `objdump -p`. The loader searches the DLL directory and System32 for dependencies.
+- **Error 193:** check that the DLL is a valid PE for the panel architecture. The x86 panel needs the 32-bit API on 64-bit Windows too.
+
+### MinGW static thread runtime
+
+The service uses `std::condition_variable::wait_for`. On MinGW GCC with the POSIX thread model, this can reference `pthread_cond_timedwait64`. CMake's generic thread check can succeed even when a later static link would select an incompatible archive. Windows builds now resolve `libwinpthread.a` through the selected compiler, link it after the platform objects and test a static timed wait at configure time. The probe only links the program, so it also works for cross-compilation.
+
+If configuration fails, run these commands with the same compiler selected in CMake. In PowerShell, quote the entire `-print-file-name` argument.
+
+```powershell
+g++ -v
+g++ -dumpmachine
+g++ '-print-file-name=libwinpthread.a'
+g++ '-print-file-name=libpthread.a'
+```
+
+Compare the returned paths with the compiler and archive reported by CMake. Select one matching MinGW-w64 POSIX toolchain per architecture, including its headers, GCC libraries, binutils and winpthreads. Configure a fresh build directory after a toolchain change. The standalone Rust panel builds with MSVC and the Windows SDK using the commands below. The full Windows service build uses GNU linker options and GNU target-specific source files. MSVC and clang-cl are unverified for the service.
+
 ## Firmware-only build
 
 ```powershell

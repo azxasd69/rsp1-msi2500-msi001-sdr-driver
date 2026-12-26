@@ -76,7 +76,7 @@ fn window_icon() -> std::sync::Arc<eframe::egui::viewport::IconData> {
 fn selftest() -> ExitCode {
     use panel_backend::diag_ipc::SystemDiagMonitor;
     use panel_backend::scm;
-    use panel_backend::sdrplay_api::{self, Api};
+    use panel_backend::sdrplay_api::Api;
     use panel_backend::DiagMonitor;
     use panel_domain::capabilities::ServiceMode;
 
@@ -123,15 +123,15 @@ fn selftest() -> ExitCode {
         notch.exists()
     );
 
-    let dll = sdrplay_api::locate_dll();
-    println!("api dll: {}", dll.display());
-    let mut api = match Api::load(&dll) {
+    let mut dll = std::path::PathBuf::new();
+    let mut api = match Api::load_installed(&mut dll) {
         Ok(a) => a,
         Err(e) => {
             println!("api load: ERROR {e}");
             return ExitCode::FAILURE;
         }
     };
+    println!("api dll: {}", dll.display());
     if let Err(e) = api.open() {
         println!("api open: ERROR {e}");
         return ExitCode::FAILURE;
