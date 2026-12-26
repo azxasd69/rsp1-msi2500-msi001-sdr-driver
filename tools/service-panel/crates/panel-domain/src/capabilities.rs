@@ -37,6 +37,7 @@ pub mod service_cap {
     pub const CONFIG_APPLY: u32 = 21;
     pub const LOG_FILE_PATH: u32 = 22;
     pub const EXTENDED_FS_OVER12: u32 = 23;
+    pub const OVERLOAD_DIAG: u32 = 24;
 }
 
 /// Биты `fw_features` из FwDiag Info.
@@ -98,7 +99,7 @@ impl Ownership {
 pub struct ServiceCaps(pub u64);
 
 impl ServiceCaps {
-    const HIGHEST_KNOWN: u32 = service_cap::EXTENDED_FS_OVER12;
+    const HIGHEST_KNOWN: u32 = service_cap::OVERLOAD_DIAG;
 
     pub fn has(self, bit: u32) -> bool {
         bit <= Self::HIGHEST_KNOWN && (self.0 & (1u64 << bit)) != 0
@@ -285,6 +286,11 @@ impl CapabilityMatrix {
     pub fn raw_registers(&self) -> bool {
         self.service_supported(service_cap::RAW_REGISTERS)
     }
+
+    /// Диагностика перегрузки (Diag IPC v2, секция OVERLOAD и capability bit 24).
+    pub fn overload_diag(&self) -> bool {
+        self.service_supported(service_cap::OVERLOAD_DIAG)
+    }
 }
 
 /// Снимок состояния диагностического канала для UI/домена.
@@ -344,7 +350,7 @@ mod tests {
     use super::*;
 
     fn full_caps() -> u64 {
-        (1u64 << 24) - 1
+        (1u64 << 25) - 1
     }
 
     #[test]
@@ -426,6 +432,15 @@ mod tests {
         assert!(!m.firmware_known);
         assert!(!m.fwdiag_basic());
         assert!(m.raw_registers());
+    }
+
+    #[test]
+    fn overload_diag_requires_capability_bit_24() {
+        let v2 = 1u64 << service_cap::SERVICE_V2;
+        let with = CapabilityMatrix::from_welcome(v2 | (1u64 << service_cap::OVERLOAD_DIAG), 1, 0);
+        assert!(with.overload_diag());
+        let without = CapabilityMatrix::from_welcome(v2 | ((1u64 << 24) - 1), 1, 0);
+        assert!(!without.overload_diag());
     }
 
     #[test]

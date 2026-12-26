@@ -425,7 +425,7 @@ impl HwState {
     }
 
     pub fn select_slot(&mut self, slot_id: u16, generation: u32) {
-        if self.slot_id != slot_id {
+        if self.slot_id != slot_id || self.generation != generation {
             self.slot_id = slot_id;
             self.clear_slot_runtime();
         }
@@ -673,23 +673,24 @@ impl PanelState {
                 // Актуальное generation выбранного слота: после ReleaseDevice/освобождения аренды
                 // служба увеличивает generation, и старое значение даёт GenerationMismatch.
                 if let Some(sl) = data.slots.iter().find(|s| s.slot_id == self.hw.slot_id) {
-                    self.hw.generation = sl.generation;
+                    self.hw.select_slot(sl.slot_id, sl.generation);
                 } else if let Some(sl) = data.slots.first() {
-                    let (slot_id, generation) = (sl.slot_id, sl.generation);
-                    self.hw.select_slot(slot_id, generation);
+                    self.hw.select_slot(sl.slot_id, sl.generation);
+                } else {
+                    self.hw.clear_slot_runtime();
+                    self.hw.generation = 0;
                 }
-                // Синхронизация аренды/unlock со свежим списком слотов: если аренда уже истекла
-                // (TTL), служба вернёт lease_id=0 в слоте, и кнопки «Освободить»/«Заблокировать»
-                // не должны оставаться активными с устаревшим идентификатором.
                 if let Some(sl) = data.slots.iter().find(|s| s.slot_id == self.hw.slot_id) {
-                    if sl.lease_id == 0 && self.hw.lease_id.is_some() {
-                        self.hw.lease_id = None;
+                    if self.hw.lease_id.is_some()
+                        && !sl.leased_by_panel(self.hw.generation, self.hw.lease_id)
+                    {
+                        self.hw.clear_slot_runtime();
                     }
                 }
                 if let Some(snap) = &data.snapshot {
                     // Возможности прошивки (FwDiag features) берём из живого снимка:
                     // Welcome их не содержит, а без firmware_known FwDiag-операции закрыты.
-                    if snap.fw_info.valid {
+                    if snap.slot_id == self.hw.slot_id && snap.fw_info.valid {
                         let caps = self
                             .diag
                             .capabilities
@@ -701,10 +702,9 @@ impl PanelState {
                     // определённые возможности прошивки сохраняем, иначе кнопки FwDiag
                     // мигают доступностью между снимками.
                     if snap.slot_id == self.hw.slot_id {
-                        self.hw.generation = snap.generation;
-                        if snap.lease_id == 0 && self.hw.lease_id.is_some() {
-                            self.hw.lease_id = None;
-                            self.hw.lease_ttl_actual = None;
+                        self.hw.select_slot(snap.slot_id, snap.generation);
+                        if self.hw.lease_id.is_some() && self.hw.lease_id != Some(snap.lease_id) {
+                            self.hw.clear_slot_runtime();
                         }
                         if !snap.unlock_active && self.hw.unlock_id.is_some() {
                             self.hw.unlock_id = None;
@@ -753,8 +753,7 @@ impl PanelState {
                 }
                 match text.as_str() {
                     "диагностическая аренда освобождена" => {
-                        self.hw.lease_id = None;
-                        self.hw.lease_ttl_actual = None;
+                        self.hw.clear_slot_runtime();
                     }
                     "unlock-сессия закрыта" => {
                         self.hw.unlock_id = None;
@@ -1251,6 +1250,21 @@ mod tests {
         assert!(st.config.busy, "ответ HW не должен сбрасывать config.busy");
         assert!(st.hw.last_result.as_ref().is_some_and(|m| !m.ok));
         assert!(st.message.as_ref().is_some_and(|m| !m.ok));
+    }
+
+    #[test]
+    fn generation_change_clears_previous_hardware_permissions() {
+        let mut hw = HwState {
+            generation: 1,
+            lease_id: Some(5),
+            unlock_id: Some(6),
+            confirm_write: true,
+            ..Default::default()
+        };
+        hw.select_slot(0, 2);
+        assert!(hw.lease_id.is_none());
+        assert!(hw.unlock_id.is_none());
+        assert!(!hw.confirm_write);
     }
 
     #[test]

@@ -167,6 +167,7 @@ struct BlockView {
     std::uint32_t packets;  // N
     std::uint32_t spp;
     double fsHz;            // confirmed fs
+    PacketFormat format;    // unpacked packet format of this block
 };
 
 class StreamProcessor;
@@ -178,6 +179,8 @@ class StreamHooks {
 public:
     virtual ~StreamHooks() = default;
     virtual void sampleRateChanged(StreamProcessor &, double /*fsHz*/) {}
+    // Exactly once per fully unpacked block, before DC correction and AGC gating.
+    virtual void rawBlock(const BlockView &) {}
     virtual void powerEstimate(StreamProcessor &, const BlockView &) {}
     virtual void agc(StreamProcessor &, const BlockView &) {}
     // AGC off and dcCal period reached: programGain re-runs when dcCal == 4.

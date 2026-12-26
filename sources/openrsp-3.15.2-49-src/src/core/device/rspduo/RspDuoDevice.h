@@ -106,6 +106,14 @@ public:
 
 private:
     friend class common::CommonRspDevice<RspDuoDevice, rspduo::Protocol>;
+
+    int lnaMax(const sdrplay_api_RxChannelParamsT &rx) const
+    {
+        return highestLna(9, [&](int state) {
+            return rspduo::agcLnaValid(state, proto_->band(chan()).band, proto_->tuner(),
+                                       common::raw(rx.rspDuoTunerParams.tuner1AmPortSel));
+        });
+    }
     class DuoIo;
 
     void wireChannels();

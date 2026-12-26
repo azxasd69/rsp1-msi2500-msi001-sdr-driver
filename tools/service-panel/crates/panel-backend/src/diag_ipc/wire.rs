@@ -1,9 +1,9 @@
-//! Wire-раскладки OpenRSP Diag Protocol 1.0 (зеркало `include/diag_ipc_v2.h`).
+//! Wire-раскладки OpenRSP Diag Protocol 1.1 (зеркало `include/diag_ipc_v2.h`).
 //! Все структуры — POD, little-endian; размеры/смещения проверяются тестами.
 
 pub const IPC_MAGIC: u32 = 0x4F52_5332; // "ORS2"
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 0;
+pub const VERSION_MINOR: u16 = 1;
 pub const HEADER_SIZE: usize = 32;
 pub const SERVER_MAX_PAYLOAD: u32 = 64 * 1024;
 pub const SLOT_NONE: u16 = 0xFFFF;
@@ -486,6 +486,28 @@ pub struct NotchStatus {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OverloadStats {
+    pub state: u8,
+    pub lna_state: u8,
+    pub lna_max: u8,
+    pub agc_mode: u8,
+    pub flags: u32,
+    pub rms_dbfs_x10: i32,
+    pub peak_dbfs_x10: i32,
+    pub gain_gr_db: i32,
+    pub min_gr_db: i32,
+    pub max_rms_dbfs_x10: i32,
+    pub transitions: u32,
+    pub clip_samples: u64,
+    pub clip_blocks: u64,
+    pub overload_blocks: u64,
+    pub high_input_blocks: u64,
+    pub blocks: u64,
+    pub last_change_ms: u64,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceSnapshot {
     pub slot_id: u16,
@@ -514,6 +536,7 @@ pub struct DeviceSnapshot {
     pub fw_stats: FwDiagStats,
     pub fw_log: FwDiagLog,
     pub notch: NotchStatus,
+    pub overload: OverloadStats,
 }
 
 #[repr(C)]
@@ -892,6 +915,20 @@ pub fn from_bytes<T: Copy>(bytes: &[u8]) -> Option<T> {
     Some(value)
 }
 
+/// v1.0 ends immediately before overload. Never treat a truncated
+/// extension or an unknown layout as a valid snapshot.
+pub fn decode_device_snapshot(bytes: &[u8]) -> Option<DeviceSnapshot> {
+    const PREFIX: usize = std::mem::offset_of!(DeviceSnapshot, overload);
+    if bytes.len() == PREFIX {
+        let mut full = [0u8; std::mem::size_of::<DeviceSnapshot>()];
+        full[..PREFIX].copy_from_slice(bytes);
+        let mut snapshot = from_bytes::<DeviceSnapshot>(&full)?;
+        snapshot.sections_mask &= !panel_domain::diag::section::OVERLOAD;
+        return Some(snapshot);
+    }
+    from_bytes(bytes)
+}
+
 pub fn encode_frame(
     msg_type: u16,
     opcode: u16,
@@ -945,6 +982,26 @@ pub fn decode_frame(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_compatibility() {
+        use panel_domain::diag::section;
+        let mut bytes = vec![0u8; 792];
+        bytes[8..12].copy_from_slice(&123u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&(section::NOTCH | section::OVERLOAD).to_le_bytes());
+        bytes[712 + 64..712 + 72].copy_from_slice(&987u64.to_le_bytes());
+        let legacy = decode_device_snapshot(&bytes[..712]).unwrap();
+        assert_eq!(legacy.generation, 123);
+        assert_eq!(legacy.sections_mask, section::NOTCH);
+        assert_eq!(legacy.overload.blocks, 0);
+        let extended = decode_device_snapshot(&bytes).unwrap();
+        assert_eq!(extended.sections_mask, section::NOTCH | section::OVERLOAD);
+        assert_eq!(extended.overload.blocks, 987);
+        for size in [0, 711, 713, 791, 793] {
+            assert!(decode_device_snapshot(&vec![0; size]).is_none());
+        }
+    }
+
     use std::mem::{offset_of, size_of};
 
     #[test]
@@ -1002,7 +1059,13 @@ mod tests {
         assert_eq!(size_of::<FwDiagLogEntry>(), 8);
         assert_eq!(size_of::<FwDiagLog>(), 44);
         assert_eq!(size_of::<NotchStatus>(), 32);
-        assert_eq!(size_of::<DeviceSnapshot>(), 712);
+        assert_eq!(size_of::<OverloadStats>(), 80);
+        assert_eq!(offset_of!(OverloadStats, flags), 4);
+        assert_eq!(offset_of!(OverloadStats, rms_dbfs_x10), 8);
+        assert_eq!(offset_of!(OverloadStats, transitions), 28);
+        assert_eq!(offset_of!(OverloadStats, clip_samples), 32);
+        assert_eq!(offset_of!(OverloadStats, last_change_ms), 72);
+        assert_eq!(size_of::<DeviceSnapshot>(), 792);
         assert_eq!(offset_of!(DeviceSnapshot, params), 120);
         assert_eq!(offset_of!(DeviceSnapshot, dstats), 176);
         assert_eq!(offset_of!(DeviceSnapshot, tstats), 328);
@@ -1012,6 +1075,7 @@ mod tests {
         assert_eq!(offset_of!(DeviceSnapshot, fw_stats), 604);
         assert_eq!(offset_of!(DeviceSnapshot, fw_log), 632);
         assert_eq!(offset_of!(DeviceSnapshot, notch), 680);
+        assert_eq!(offset_of!(DeviceSnapshot, overload), 712);
         assert_eq!(size_of::<LogRecord>(), 296);
         assert_eq!(offset_of!(LogRecord, text), 40);
         assert_eq!(size_of::<LogRingRequest>(), 24);

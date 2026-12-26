@@ -1,6 +1,10 @@
 # Diag/Control IPC v2 and experimental profiles
 
-The enhanced Windows service implements OpenRSP Diag Protocol 1.0 through the local named pipe `\\.\pipe\OpenRSP.Control.v1`. Standard device selection, streaming and updates still use the SDRplay-compatible API 3.15. The wire definitions are in [diag_ipc_v2.h](../sources/openrsp-3.15.2-49-src/include/diag_ipc_v2.h).
+The enhanced Windows service implements OpenRSP Diag Protocol 1.1 through the local named pipe `\\.\pipe\OpenRSP.Control.v1`. Standard device selection, streaming and updates still use the SDRplay-compatible API 3.15. The wire definitions are in [diag_ipc_v2.h](../sources/openrsp-3.15.2-49-src/include/diag_ipc_v2.h).
+
+## Snapshot compatibility
+
+A client requests bit 24 (`DIAG_CAP_OVERLOAD_DIAG`) in Hello's `desired_features`. The service appends the 80-byte overload section to the 712-byte v1.0 device snapshot only on that connection. With the bit clear the service returns the original prefix and clears the section flag. The panel accepts exactly 712 or 792 bytes. It checks the section mask and valid flag before displaying levels. Standard API events and the SDRplay-compatible ABI keep their existing layouts.
 
 ## Contract and capabilities
 
@@ -15,6 +19,18 @@ The Rust panel distinguishes Enhanced mode (successful handshake) and Compatibil
 ## Access model
 
 Authenticated local clients receive L0 read-only access. Elevated administrators can obtain L3. Hardware operations also require a lease owned by the requesting connection and the current slot generation. Privileged file paths are limited to protected service data. See [the security review](ipc-security-review.md) for upgrade notes and residual legacy IPC exposure.
+
+## USB transfer mode
+
+The API client chooses the USB transport before initializing the stream. The default is Bulk (alternate setting 3). The panel reports the negotiated mode on Monitoring. The offline experimental packet format selector is independent of USB mode.
+
+When the receiver is available, a developer with the Windows x64 API installed can run the short ISO benchmark from the repository root:
+
+```powershell
+pwsh -NoProfile -File scripts/bench-baseline.ps1 -Mode iso -Rates 6000000 -Seconds 30
+```
+
+The benchmark takes exclusive control for its run. To observe an existing stream, use Monitoring alone. When reporting transfer results, include the actual mode, sample rate and counter deltas. Compatibility with a given USB controller must be measured on that machine.
 
 ## Experimental RSP1 profile
 

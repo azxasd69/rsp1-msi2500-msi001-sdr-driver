@@ -105,7 +105,11 @@ struct FakeHost final : DiagHost {
             out.generation = 9;
             return DIAG_GENERATION_MISMATCH;
         }
-        return DIAG_NOT_FOUND;
+        if (req.slot_id != 0) return DIAG_NOT_FOUND;
+        out.generation = 5;
+        out.sections_mask = DIAG_SNAP_SECTION_PARAMS | DIAG_SNAP_SECTION_OVERLOAD;
+        out.overload.blocks = 987;
+        return DIAG_OK;
     }
     diag_status diagSetLogLevel(const diag_set_log_level_request_t &req,
                                 diag_set_log_level_response_t &out) override
@@ -413,6 +417,7 @@ int main()
             check(w->service_caps != 0 && w->policy_level == policyLevelFor(w->auth) &&
                       (w->auth & DIAG_AUTH_AUTHENTICATED) != 0, "welcome caps/policy");
             check((w->service_caps & DIAG_CAP_MASK(DIAG_CAP_CONFIG_APPLY)) != 0, "welcome config_apply cap");
+            check((w->service_caps & DIAG_CAP_MASK(DIAG_CAP_OVERLOAD_DIAG)) != 0, "welcome overload_diag cap");
             check(w->client_pid == static_cast<std::uint32_t>(GetCurrentProcessId()), "welcome client pid");
             std::printf("     policy_level=%u auth=0x%08x caps=0x%016llx\n", w->policy_level, w->auth,
                         static_cast<unsigned long long>(w->service_caps));
@@ -780,7 +785,22 @@ int main()
     diag_frame_header_t h{};
     std::vector<std::uint8_t> resp;
     check(owner.request(DIAG_OP_HELLO, &hello, sizeof hello, h, resp) == DIAG_OK, "owner hello");
-    check(other.request(DIAG_OP_HELLO, &hello, sizeof hello, h, resp) == DIAG_OK, "other hello");
+    // Two simultaneous peers, with and without the snapshot extension.
+    hello.proto_minor = DIAG_IPC_VERSION_MINOR;
+    hello.desired_features = DIAG_CAP_MASK(DIAG_CAP_OVERLOAD_DIAG);
+    check(other.request(DIAG_OP_HELLO, &hello, sizeof hello, h, resp) == DIAG_OK, "extended hello");
+    diag_slot_request_t slotReq{};
+    slotReq.generation = 5;
+    check(other.request(DIAG_OP_GET_DEVICE_SNAPSHOT, &slotReq, sizeof slotReq, h, resp) == DIAG_OK &&
+              resp.size() == 792 && as<diag_device_snapshot_t>(resp)->overload.blocks == 987 &&
+              (as<diag_device_snapshot_t>(resp)->sections_mask & DIAG_SNAP_SECTION_OVERLOAD),
+          "extended client gets full overload data");
+    check(owner.request(DIAG_OP_GET_DEVICE_SNAPSHOT, &slotReq, sizeof slotReq, h, resp) == DIAG_OK &&
+              resp.size() == 712, "v1.0 client keeps its exact snapshot size");
+    diag_device_snapshot_t prefix{};
+    if (resp.size() == 712) std::memcpy(&prefix, resp.data(), resp.size());
+    check(prefix.generation == 5 && prefix.sections_mask == DIAG_SNAP_SECTION_PARAMS,
+          "legacy prefix preserves old fields and clears extension bit");
     diag_config_apply_request_t overflow{};
     overflow.offsets_count = 0xffffu;
     overflow.rf_count = 1;

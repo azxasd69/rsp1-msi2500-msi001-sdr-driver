@@ -143,6 +143,7 @@ struct Client {
         std::snprintf(req.client_version, sizeof req.client_version, "%s", "1.0");
         req.proto_major = DIAG_IPC_VERSION_MAJOR;
         req.proto_minor = DIAG_IPC_VERSION_MINOR;
+        req.desired_features = DIAG_CAP_MASK(DIAG_CAP_OVERLOAD_DIAG);
         diag_frame_header_t hdr{};
         std::vector<std::uint8_t> payload;
         return request(DIAG_OP_HELLO, &req, sizeof req, hdr, payload) == DIAG_OK &&
@@ -231,6 +232,7 @@ int main()
     std::snprintf(hello.client_version, sizeof hello.client_version, "%s", "1.0");
     hello.proto_major = DIAG_IPC_VERSION_MAJOR;
     hello.proto_minor = DIAG_IPC_VERSION_MINOR;
+    hello.desired_features = DIAG_CAP_MASK(DIAG_CAP_OVERLOAD_DIAG);
     int st = c.request(DIAG_OP_HELLO, &hello, sizeof hello, h, resp);
     const auto *w = as<diag_welcome_response_t>(resp);
     check(st == DIAG_OK && w != nullptr, "hello response");

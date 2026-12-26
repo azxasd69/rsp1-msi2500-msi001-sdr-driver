@@ -39,6 +39,25 @@ struct DeviceStats {
     std::uint8_t fwLastError = 0, fwSpiTimeout = 0, fwEp0Stall = 0, fwUnknownReq = 0;
     std::uint8_t fwEepromErr = 0, fwFlags = 0, fwEp1Txcsr = 0, fwEp1Underrun = 0;
     std::uint8_t fwReset = 0, fwSuspend = 0, fwResume = 0;
+
+    // Overload diagnostics (dsp::agc::OverloadMonitor snapshot; Diag IPC section OVERLOAD).
+    std::uint8_t overloadState = 0;
+    std::uint8_t overloadLnaState = 0;
+    std::uint8_t overloadLnaMax = 0;
+    std::uint8_t overloadAgcMode = 0;
+    std::uint32_t overloadFlags = 0;
+    std::int32_t overloadRmsDbX10 = -2000;
+    std::int32_t overloadPeakDbX10 = -2000;
+    std::int32_t overloadGainGrDb = 0;
+    std::int32_t overloadMinGrDb = 0;
+    std::int32_t overloadMaxRmsDbX10 = -2000;
+    std::uint32_t overloadTransitions = 0;
+    std::uint64_t overloadClipSamples = 0;
+    std::uint64_t overloadClipBlocks = 0;
+    std::uint64_t overloadBlocks = 0;
+    std::uint64_t overloadHighInputBlocks = 0;
+    std::uint64_t overloadBlocksSeen = 0;
+    std::uint64_t overloadLastChangeMs = 0;
 };
 
 } // namespace common

@@ -10,8 +10,12 @@ Omit CompilerBin when g++ is already in PATH. The script creates the executable 
 
 - test_fwdiag: probe, INFO/STATUS/STATS, feature gating, unlock/lock, old firmware response.
 - test_notch: disabled bit-exact path, absolute and baseband notches, near-Nyquist response, built-in list and configuration.
+- test_overload_diag covers clipping, RMS thresholds, hysteresis, gain limits and reset.
+- test_experimental_formats checks packet formats and rate bounds.
 
-Both tests passed during clean-repository validation on 20 December 2026.
+Pass `-ServiceBuild build/windows/x64` after building the service to include test_overload_stream and test_diag_ipc. Match the compiler to the service architecture. The stream fixture exercises samples before DC removal, AGC settling, repeated estimates and missing input packets. The IPC fixture checks both negotiated snapshot sizes and lease isolation.
+
+The separate hardware programs require a receiver. They are excluded from the offline run because they can take ownership of the slot and change its settings.
 
 ## Diag/Control IPC v2
 

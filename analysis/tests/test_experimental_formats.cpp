@@ -10,6 +10,15 @@ using namespace sdrplay::device::rsp1b;
 
 int main()
 {
+    BandState band{};
+    band.band = 0;
+    band.rsp1bSub = 4;
+    assert(maxLnaState(band) == 6);
+    band.rsp1bSub = 5;
+    assert(maxLnaState(band) == 9);
+    band.band = 5;
+    assert(maxLnaState(band) == 8);
+
     FsState state{};
     const auto valid = [&](double fs, bool lowIf, bool bulk, unsigned fmt, int spp,
                            unsigned alt, unsigned reg) {

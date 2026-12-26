@@ -279,6 +279,8 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
             return DIAG_UNSUPPORTED_VERSION;
         }
         c->helloDone = true;
+        // A pre-extension client decodes the snapshot as an exact-size POD.
+        c->extendedSnapshot = (req.desired_features & DIAG_CAP_MASK(DIAG_CAP_OVERLOAD_DIAG)) != 0;
         diag_welcome_response_t w{};
         w.proto_major = DIAG_IPC_VERSION_MAJOR;
         w.proto_minor = DIAG_IPC_VERSION_MINOR;
@@ -341,7 +343,13 @@ diag_status DiagService::handleRequest(std::uint32_t connId, const diag_frame_he
         std::uint32_t leaseId = 0;
         if (policy_.leaseActiveForSlot(req.slot_id, now, leaseId)) snap.lease_id = leaseId;
         snap.unlock_active = policy_.unlockSlotActive(req.slot_id, snap.generation, now) ? 1u : 0u;
-        putPod(response, snap);
+        if (c->extendedSnapshot) {
+            putPod(response, snap);
+        } else {
+            snap.sections_mask &= ~DIAG_SNAP_SECTION_OVERLOAD;
+            response.resize(offsetof(diag_device_snapshot_t, overload));
+            std::memcpy(response.data(), &snap, response.size());
+        }
         return DIAG_OK;
     }
     case DIAG_OP_GET_LOG_RING: {

@@ -23,6 +23,24 @@ pub mod section {
     pub const DSP_TIMING: u32 = 0x08;
     pub const FWDIAG: u32 = 0x10;
     pub const NOTCH: u32 = 0x20;
+    pub const OVERLOAD: u32 = 0x40;
+}
+
+/// `diag_overload_stats_t.state`
+pub mod overload_state {
+    pub const NORMAL: u8 = 0;
+    pub const HIGH_INPUT: u8 = 1;
+    pub const ADC_CLIP: u8 = 2;
+    pub const FRONT_END: u8 = 3;
+}
+
+/// `diag_overload_stats_t.flags`
+pub mod overload_flag {
+    pub const AGC_ENABLED: u32 = 1 << 0;
+    pub const GAIN_AT_LIMIT: u32 = 1 << 1;
+    pub const LNA_AT_MAX: u32 = 1 << 2;
+    pub const CLIPPING: u32 = 1 << 3;
+    pub const VALID: u32 = 1 << 4;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -134,6 +152,24 @@ pub struct SlotView {
 }
 
 impl SlotView {
+    pub fn leased_by_panel(&self, generation: u32, lease: Option<u32>) -> bool {
+        self.present
+            && self.generation == generation
+            && generation != 0
+            && self.owner_kind == owner_kind::DIAG_LEASE
+            && self.lease_id != 0
+            && lease == Some(self.lease_id)
+            && !self.stream_state
+    }
+
+    pub fn profile_readable(&self) -> bool {
+        self.present && self.selected && self.owner_kind == owner_kind::LEGACY
+    }
+
+    pub fn profile_writable(&self) -> bool {
+        self.profile_readable() && !self.stream_state && matches!(self.hw_ver, 1 | 255)
+    }
+
     /// Можно ли взять эксклюзивную аренду этого слота: устройство присутствует и
     /// никем не занято (нет legacy-выбора/потока и активной аренды).
     pub fn lease_available(&self) -> bool {
@@ -327,6 +363,27 @@ pub struct NotchStatusView {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverloadStatsView {
+    pub state: u8,
+    pub lna_state: u8,
+    pub lna_max: u8,
+    pub agc_mode: u8,
+    pub flags: u32,
+    pub rms_dbfs_x10: i32,
+    pub peak_dbfs_x10: i32,
+    pub gain_gr_db: i32,
+    pub min_gr_db: i32,
+    pub max_rms_dbfs_x10: i32,
+    pub transitions: u32,
+    pub clip_samples: u64,
+    pub clip_blocks: u64,
+    pub overload_blocks: u64,
+    pub high_input_blocks: u64,
+    pub blocks: u64,
+    pub last_change_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceView {
     pub slot_id: u16,
     pub hw_ver: u8,
@@ -351,6 +408,7 @@ pub struct DeviceView {
     pub fw_stats: FwStatsView,
     pub fw_log: FwLogView,
     pub notch: NotchStatusView,
+    pub overload: OverloadStatsView,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -788,5 +846,50 @@ mod tests {
         assert!(!LogFilter::new(0, 0, 0xFFFF, "other").matches(&e));
         let unknown = entry(99, 2, 0, "x");
         assert!(!LogFilter::new(0, 1, 0xFFFF, "").matches(&unknown));
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    #[test]
+    fn hardware_requires_current_exclusive_lease() {
+        let mut slot = SlotView {
+            present: true,
+            generation: 4,
+            ..Default::default()
+        };
+        assert!(!slot.leased_by_panel(4, None));
+        slot.owner_kind = owner_kind::DIAG_LEASE;
+        slot.lease_id = 12;
+        assert!(slot.leased_by_panel(4, Some(12)));
+        assert!(!slot.leased_by_panel(4, Some(11)));
+        assert!(!slot.leased_by_panel(3, Some(12)));
+        assert!(!slot.profile_readable());
+        slot.stream_state = true;
+        assert!(!slot.leased_by_panel(4, Some(12)));
+    }
+
+    #[test]
+    fn profile_changes_follow_service_model_and_stream_checks() {
+        let mut slot = SlotView {
+            present: true,
+            hw_ver: 6,
+            ..Default::default()
+        };
+        assert!(!slot.profile_readable());
+        slot.selected = true;
+        slot.owner_kind = owner_kind::LEGACY;
+        assert!(slot.profile_readable());
+        assert!(!slot.profile_writable());
+        for model in [1, 255] {
+            slot.hw_ver = model;
+            slot.stream_state = true;
+            assert!(slot.profile_readable());
+            assert!(!slot.profile_writable());
+            slot.stream_state = false;
+            assert!(slot.profile_writable());
+        }
     }
 }

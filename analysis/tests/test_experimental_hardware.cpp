@@ -86,6 +86,7 @@ public:
         std::snprintf(hello.client_name, sizeof hello.client_name, "%s", "experimental hardware test");
         hello.proto_major = DIAG_IPC_VERSION_MAJOR;
         hello.proto_minor = DIAG_IPC_VERSION_MINOR;
+        hello.desired_features = DIAG_CAP_MASK(DIAG_CAP_OVERLOAD_DIAG);
         std::vector<std::uint8_t> reply;
         if (request(DIAG_OP_HELLO, &hello, sizeof hello, reply) != DIAG_OK ||
             reply.size() != sizeof(diag_welcome_response_t)) return false;

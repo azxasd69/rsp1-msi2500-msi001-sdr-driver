@@ -247,6 +247,10 @@ pub fn restart_service() -> Result<String, String> {
 }
 
 pub fn read_registry_string(subkey: &str, value: &str) -> Option<String> {
+    read_registry_string_view(subkey, value, 0)
+}
+
+pub(crate) fn read_registry_string_view(subkey: &str, value: &str, view: u32) -> Option<String> {
     let sk = wide(subkey);
     let v = wide(value);
     let mut buf = vec![0u16; 2048];
@@ -257,7 +261,7 @@ pub fn read_registry_string(subkey: &str, value: &str) -> Option<String> {
                 HKEY_LOCAL_MACHINE,
                 sk.as_ptr(),
                 v.as_ptr(),
-                RRF_RT_REG_SZ,
+                RRF_RT_REG_SZ | view,
                 std::ptr::null_mut(),
                 buf.as_mut_ptr() as *mut c_void,
                 &mut size,

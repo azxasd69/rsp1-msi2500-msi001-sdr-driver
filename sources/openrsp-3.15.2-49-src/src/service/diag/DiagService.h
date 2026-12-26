@@ -76,6 +76,7 @@ private:
         AuthInfo auth;
         std::uint8_t level = 0;
         bool helloDone = false;
+        bool extendedSnapshot = false;
         DiagEventSink *sink = nullptr;
         std::vector<std::uint32_t> subIds;
     };

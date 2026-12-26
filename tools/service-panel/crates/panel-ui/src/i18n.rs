@@ -184,6 +184,13 @@ pub fn localize_message(lang: Language, text: &str) -> String {
     if text == "внутренняя ошибка выполнения операции" {
         return "internal operation error".to_string();
     }
+    if text == "Не удалось открыть или подготовить приёмник по USB. Проверьте драйвер и журнал службы (io error)." {
+        return "Cannot open or prepare the USB receiver. Check the driver and service log (io error).".to_string();
+    }
+    if text == "Слот уже занят. Обновите список слотов и проверьте владельца (not owner)."
+    {
+        return "Slot already in use. Refresh slots and check the owner (not owner).".to_string();
+    }
     if text == "диагностическая аренда освобождена" {
         return "diagnostic lease released".to_string();
     }

@@ -758,6 +758,21 @@ impl Drop for Api {
     }
 }
 
+fn api_dll_path(root: &str, arch: &str) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    let path = std::path::Path::new(root.trim());
+    let mut parts = path.components();
+    if !matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        || parts.next() != Some(Component::RootDir)
+        || parts.any(|part| !matches!(part, Component::Normal(_)))
+        || root.contains('\0')
+        || root.trim()[2..].contains(':')
+    {
+        return None;
+    }
+    Some(path.join(arch).join("sdrplay_api.dll"))
+}
+
 /// Elevated panels only load the installed API. On a non-elevated development
 /// process, an explicit absolute override or a side-by-side DLL is also supported.
 pub fn locate_dll() -> PathBuf {
@@ -791,6 +806,22 @@ pub fn locate_dll() -> PathBuf {
         {
             if let Some(dir) = path.parent() {
                 candidates.push(dir.join("API").join(arch).join("sdrplay_api.dll"));
+            }
+        }
+    }
+    // The vendor API can live outside the service directory. Registry paths
+    // may point into user-writable locations, so keep elevated loading restricted.
+    if !elevated {
+        use windows_sys::Win32::System::Registry::{RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY};
+        for view in [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY] {
+            if let Some(path) = crate::scm::read_registry_string_view(
+                r"SOFTWARE\SDRplay\Service\API",
+                "Install_Dir",
+                view,
+            )
+            .and_then(|root| api_dll_path(&root, arch))
+            {
+                candidates.push(path);
             }
         }
     }
@@ -1210,5 +1241,39 @@ mod tests {
         changed = cur_edit.clone();
         changed.sync_sample_num = 12345;
         assert_eq!(diff_reasons(&cur, &changed), REASON_SYNC);
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+
+    #[test]
+    fn versioned_api_dir_uses_process_architecture() {
+        for arch in ["x86", "x64"] {
+            let path = api_dll_path(r"F:\Radio Tools\SDRplay\APIs\v3.15\", arch).unwrap();
+            assert_eq!(
+                path,
+                PathBuf::from(r"F:\Radio Tools\SDRplay\APIs\v3.15")
+                    .join(arch)
+                    .join("sdrplay_api.dll")
+            );
+        }
+    }
+
+    #[test]
+    fn registry_requires_absolute_local_directory() {
+        for root in [
+            "",
+            "API",
+            r"F:API",
+            r"\API",
+            r"\\server\API",
+            r"F:\..\API",
+            r"F:\API:stream",
+            "F:\\API\0",
+        ] {
+            assert!(api_dll_path(root, "x64").is_none());
+        }
     }
 }

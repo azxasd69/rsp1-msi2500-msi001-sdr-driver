@@ -2,7 +2,9 @@
 
 use eframe::egui::{self, Align, Color32, RichText};
 use panel_domain::capabilities::fw_feature;
-use panel_domain::diag::{section, DeviceView, DiagRequest, MonitorData, SlotView};
+use panel_domain::diag::{
+    overload_flag, overload_state, section, DeviceView, DiagRequest, MonitorData, SlotView,
+};
 use panel_domain::domain::HostState;
 use panel_domain::state::{ExportJob, MonitorState};
 
@@ -368,8 +370,196 @@ fn overview(ui: &mut egui::Ui, l: Language, data: Option<&MonitorData>, monitor:
                         if n > 0 { WARNING_BG } else { SURFACE_2 },
                     );
                 }
+                if has(s, section::OVERLOAD) && (s.overload.flags & overload_flag::VALID) != 0 {
+                    let (c, b) = overload_colors(s.overload.state);
+                    badge(ui, overload_state_label(l, s.overload.state), c, b);
+                }
             });
         }
+    });
+}
+
+fn overload_state_label(l: Language, state: u8) -> &'static str {
+    match state {
+        overload_state::HIGH_INPUT => l.pick("Высокий уровень сигнала", "High input level"),
+        overload_state::ADC_CLIP => l.pick("Перегрузка АЦП (клиппинг)", "ADC overload (clipping)"),
+        overload_state::FRONT_END => l.pick(
+            "Высокий уровень на пределе ПЧ и LNA",
+            "High level at IF and LNA limits",
+        ),
+        _ => l.pick("Перегрузка: норма", "Overload: normal"),
+    }
+}
+
+fn overload_colors(state: u8) -> (Color32, Color32) {
+    match state {
+        overload_state::ADC_CLIP | overload_state::FRONT_END => (DANGER, DANGER_BG),
+        overload_state::HIGH_INPUT => (WARNING, WARNING_BG),
+        _ => (SUCCESS, SUCCESS_BG),
+    }
+}
+
+fn fmt_dbfs_x10(v: i32) -> String {
+    if v <= -1999 {
+        "—".into()
+    } else {
+        format!("{:.1} dBFS", f64::from(v) / 10.0)
+    }
+}
+
+fn overload_advice(l: Language, o: &panel_domain::diag::OverloadStatsView) -> &'static str {
+    match o.state {
+        overload_state::ADC_CLIP => l.pick(
+            "Клиппинг АЦП. Увеличьте ослабление (gRdB или LNA), если есть запас. Иначе используйте внешний аттенюатор или фильтр.",
+            "ADC clipping. Increase gain reduction (gRdB or LNA) if possible. Otherwise use an external attenuator or filter.",
+        ),
+        overload_state::FRONT_END => l.pick(
+            "Сигнал остаётся сильным на пределе ослабления ПЧ и LNA. Проверьте входной тракт и внешний аттенюатор.",
+            "Input remains strong at the IF and LNA limits. Check the RF input and external attenuation.",
+        ),
+        overload_state::HIGH_INPUT if o.agc_mode == 0 => l.pick(
+            "Высокий уровень. АРУ выключена. При необходимости увеличьте ослабление вручную.",
+            "High input. AGC is off. Increase attenuation manually if needed.",
+        ),
+        overload_state::HIGH_INPUT if o.flags & overload_flag::GAIN_AT_LIMIT != 0 => l.pick(
+            "Ослабление ПЧ на пределе. Проверьте настройку LNA и уровень входного сигнала.",
+            "IF attenuation is at its limit. Check the LNA setting and input level.",
+        ),
+        overload_state::HIGH_INPUT => l.pick(
+            "Высокий уровень. АРУ включена. Проверьте изменение gRdB.",
+            "High input. AGC is enabled. Check the gRdB trend.",
+        ),
+        _ => l.pick("Перегрузки нет.", "No overload."),
+    }
+}
+
+fn overload_diagnostics(ui: &mut egui::Ui, l: Language, snap: &DeviceView) {
+    if !has(snap, section::OVERLOAD) {
+        return;
+    }
+    let o = &snap.overload;
+    card(ui, |ui| {
+        heading(
+            ui,
+            l.pick("Перегрузка и уровень сигнала", "Overload & signal level"),
+            l.pick(
+                "Диагностика АЦП и входного тракта по цифровому потоку и положению усиления.",
+                "ADC and front-end diagnostics from the digital stream and gain setting.",
+            ),
+        );
+        if (o.flags & overload_flag::VALID) == 0 {
+            no_data(ui, l);
+            return;
+        }
+        let (color, bg) = overload_colors(o.state);
+        badge(ui, overload_state_label(l, o.state), color, bg);
+        ui.add_space(6.0);
+        two_columns(
+            ui,
+            295.0,
+            |ui| {
+                separator(ui, l.pick("Уровень", "Level"));
+                value(
+                    ui,
+                    l.pick("Текущий RMS", "Current RMS"),
+                    &fmt_dbfs_x10(o.rms_dbfs_x10),
+                    l.pick(
+                        "Мощность входных отсчётов до коррекции DC, дБ относительно полной шкалы.",
+                        "Unpacked block power before DC correction, relative to full scale.",
+                    ),
+                );
+                value(
+                    ui,
+                    l.pick("Пик блока", "Block peak"),
+                    &fmt_dbfs_x10(o.peak_dbfs_x10),
+                    l.pick(
+                        "Максимальный отсчёт блока относительно полной шкалы формата.",
+                        "Largest block sample relative to the format full scale.",
+                    ),
+                );
+                value(
+                    ui,
+                    l.pick("Максимум RMS", "Max RMS"),
+                    &fmt_dbfs_x10(o.max_rms_dbfs_x10),
+                    l.pick(
+                        "Максимум RMS с момента инициализации канала.",
+                        "Highest RMS since channel init.",
+                    ),
+                );
+                count(
+                    ui,
+                    l.pick("Отсчётов клиппинга", "Clipped samples"),
+                    o.clip_samples,
+                    o.clip_samples > 0,
+                    l.pick(
+                        "Отсчёты в верхнем коде разрядности формата.",
+                        "Samples in the top code of the format's bit depth.",
+                    ),
+                );
+                count(
+                    ui,
+                    l.pick("Блоков с клиппингом", "Blocks with clipping"),
+                    o.clip_blocks,
+                    o.clip_blocks > 0,
+                    "",
+                );
+            },
+            |ui| {
+                separator(ui, l.pick("Усиление и счётчики", "Gain & counters"));
+                value(
+                    ui,
+                    l.pick("Ослабление ПЧ", "IF gain reduction"),
+                    &format!(
+                        "{} {} / {} {}",
+                        o.gain_gr_db,
+                        l.pick("дБ, минимум", "dB, minimum"),
+                        o.min_gr_db,
+                        l.pick("дБ", "dB")
+                    ),
+                    l.pick(
+                        "gRdB: больше — сильнее ослабление; 59 дБ — предел ПЧ.",
+                        "gRdB: higher means more attenuation; 59 dB is the IF limit.",
+                    ),
+                );
+                value(
+                    ui,
+                    l.pick("LNA", "LNA"),
+                    &format!("{} / {}", o.lna_state, o.lna_max),
+                    l.pick(
+                        "Текущее состояние LNA и максимум модели (максимум — максимальное ослабление).",
+                        "Current LNA state and model maximum (maximum = most attenuation).",
+                    ),
+                );
+                value(ui, l.pick("АРУ", "AGC"), &agc_label(l, o.agc_mode), "");
+                count(
+                    ui,
+                    l.pick("Блоков перегрузки", "Overload blocks"),
+                    o.overload_blocks,
+                    o.overload_blocks > 0,
+                    l.pick(
+                        "Блоки в состояниях ADC_CLIP или FRONT_END.",
+                        "Blocks in ADC_CLIP or FRONT_END.",
+                    ),
+                );
+                count(
+                    ui,
+                    l.pick("Блоков высокого уровня", "High-input blocks"),
+                    o.high_input_blocks,
+                    false,
+                    "",
+                );
+                count(
+                    ui,
+                    l.pick("Смен состояния", "State changes"),
+                    u64::from(o.transitions),
+                    false,
+                    "",
+                );
+            },
+        );
+        let advice = overload_advice(l, o);
+        ui.add_space(4.0);
+        ui.label(RichText::new(advice).size(11.5).color(MUTED));
     });
 }
 
@@ -1741,6 +1931,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
         }
         if let Some(s) = snapshot {
             receiver_params(ui, l, s);
+            ui.add_space(8.0);
+            overload_diagnostics(ui, l, s);
         } else {
             card(ui, |ui| {
                 ui.label(RichText::new(l.pick("Параметры радиотракта появятся при выборе приёмника любым приложением.", "RF parameters appear when a receiver is selected by any application.")).color(MUTED));
@@ -1765,4 +1957,27 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
         ui.add_space(8.0);
         ui.label(RichText::new(l.pick("Прямое управление регистрами, EEPROM и прошивкой — в разделе «Оборудование (L3)».", "Direct register, EEPROM and firmware controls are on the Hardware (L3) page.")).size(11.5).color(MUTED));
     });
+}
+
+#[cfg(test)]
+mod overload_tests {
+    use super::*;
+    use panel_domain::diag::OverloadStatsView;
+
+    #[test]
+    fn attenuation_advice_matches_manual_and_automatic_gain() {
+        let mut o = OverloadStatsView {
+            state: overload_state::HIGH_INPUT,
+            ..Default::default()
+        };
+        assert!(overload_advice(Language::Ru, &o).contains("АРУ выключена"));
+        assert!(overload_advice(Language::En, &o).contains("AGC is off"));
+        o.agc_mode = 1;
+        assert!(overload_advice(Language::En, &o).contains("AGC is enabled"));
+        o.flags = overload_flag::GAIN_AT_LIMIT;
+        assert!(overload_advice(Language::En, &o).contains("IF attenuation"));
+        o.state = overload_state::ADC_CLIP;
+        assert!(overload_advice(Language::Ru, &o).contains("Увеличьте ослабление"));
+        assert!(overload_advice(Language::En, &o).contains("Increase gain reduction"));
+    }
 }

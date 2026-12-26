@@ -47,6 +47,12 @@ public:
 private:
     friend class common::CommonRspDevice<RspdxDevice, rspdx::Protocol>;
 
+    int lnaMax(const sdrplay_api_RxChannelParamsT &) const
+    {
+        const auto &band = proto_->band().b;
+        return highestLna(27, [&](int state) { return rspdx::lnaValid(band.band, band.dxSub, state); });
+    }
+
     bool hdrActive() const { return proto_->hdrActive(); }
     void blockProcessed(const dsp::BlockInfo &info);
     bool modelDownConvert(std::int16_t *xi, std::int16_t *xq, std::uint32_t n, bool reset);

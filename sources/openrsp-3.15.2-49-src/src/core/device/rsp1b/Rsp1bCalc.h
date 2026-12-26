@@ -95,6 +95,13 @@ constexpr double kRfMaxMHz = 2000.000001;
 int computeBand(double rfHz, int loMode, int firstLO, BandState &out);
 bool sameBand(const BandState &a, const BandState &b);
 
+// Match the tuner gain limits used by Protocol::programGain.
+constexpr int maxLnaState(const BandState &st)
+{
+    if (st.band == 0 && st.rsp1bSub < 5) return 6;
+    return st.band == 5 ? 8 : 9;
+}
+
 // applyLoMode: firstLO for the forced modes; OutOfRange for an invalid mode.
 int loModeFirstLo(int loMode, int &firstLO);
 

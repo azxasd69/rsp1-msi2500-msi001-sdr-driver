@@ -144,7 +144,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                 let lease_slot = slots
                     .iter()
                     .find(|s| s.slot_id == ctx.state.hw.slot_id);
-                let slot_busy = lease_slot.is_some_and(|s| !s.lease_available());
+                let slot_busy = lease_slot.is_none_or(|s| !s.lease_available());
+                let slot_current = lease_slot.is_some_and(|s| s.slot_id == ctx.state.hw.slot_id
+                    && s.generation == ctx.state.hw.generation && s.generation != 0);
                 let fw = ((ui.available_width() - 32.0) / 3.0).clamp(150.0, 280.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
@@ -171,10 +173,11 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                                         ctx.state.hw.slot_id
                                     ))
                                     .show_ui(ui, |ui| {
+                                        let mut selected = ctx.state.hw.slot_id;
                                         for s in &slots {
                                             if ui
                                                 .selectable_value(
-                                                    &mut ctx.state.hw.slot_id,
+                                                    &mut selected,
                                                     s.slot_id,
                                                     format!(
                                                         "{} ({}) gen={}",
@@ -202,7 +205,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         |ui| {
                             ui.add_sized(
                                 [fw, 30.0],
-                                egui::DragValue::new(&mut ctx.state.hw.generation),
+                                egui::Label::new(ctx.state.hw.generation.to_string()),
                             );
                         },
                     );
@@ -228,7 +231,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_primary(
                         ui,
                         l.pick("Взять аренду", "Acquire lease"),
-                        caps.lease_allowed() && !busy && !slot_busy,
+                        caps.lease_allowed() && !busy && !slot_busy && ctx.state.hw.lease_id.is_none() && slot_current,
                         if slot_busy {
                             l.pick(
                                 "Слот занят другим приложением, потоком или арендой — аренда недоступна",
@@ -300,7 +303,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Active diagnostic slot lease and its remaining TTL",
                     ));
                 }
-                if slot_busy && ctx.state.hw.lease_id.is_none() {
+                if slots.is_empty() {
+                    hint_text(ui, l.pick("Обновите список слотов и выберите подключённый приёмник.", "Refresh slots and select a connected receiver."));
+                } else if slot_busy && ctx.state.hw.lease_id.is_none() {
                     ui.add_space(8.0);
                     warning_banner(
                         ui,
@@ -312,6 +317,14 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                 }
             });
             ui.add_space(12.0);
+
+            let hw = &ctx.state.hw;
+            let current = ctx.state.monitor.data.as_ref().and_then(|d| d.slots.iter().find(|s|
+                s.slot_id == hw.slot_id && hw.generation != 0 && s.generation == hw.generation));
+            let leased = current.is_some_and(|s| s.leased_by_panel(hw.generation, hw.lease_id));
+            let can_read = current.is_some_and(|s| s.profile_readable());
+            let can_apply = current.is_some_and(|s| s.profile_writable());
+            let other_model = current.is_some_and(|s| !matches!(s.hw_ver, 1 | 255));
 
             card(ui, |ui| {
                 let supported = caps.extended_experimental();
@@ -336,6 +349,11 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         .color(MUTED),
                     );
                     return;
+                }
+                if other_model {
+                    hint_text(ui, l.pick("Для этой модели доступно только чтение профиля при выборе через API.", "This model only supports reading the profile while selected through the API."));
+                } else if !can_read {
+                    hint_text(ui, l.pick("Выберите устройство через API без диагностической аренды.", "Select the device through the API without a diagnostic lease."));
                 }
                 let mut cfg = ctx.state.hw.experimental_config;
                 let mut changed = false;
@@ -450,7 +468,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_secondary(
                         ui,
                         l.pick("Прочитать профиль", "Read profile"),
-                        !busy,
+                        !busy && can_read,
                         l.pick(
                             "Запросить текущий experimental-профиль слота",
                             "Read the slot's current experimental profile",
@@ -467,7 +485,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_warning(
                         ui,
                         l.pick("Применить профиль", "Apply profile"),
-                        !busy && !ctx.state.monitor.data.as_ref().is_some_and(|d| d.slots.iter().any(|slot| slot.slot_id == ctx.state.hw.slot_id && slot.stream_state)),
+                        !busy && can_apply,
                         l.pick(
                             "Записать профиль в CmdMap слота; перед запуском L2-потока остановите его",
                             "Write the profile into the slot CmdMap; stop the L2 stream before applying",
@@ -495,6 +513,12 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         "Firmware log, self-test and command unlock",
                     )),
                 );
+                if !leased {
+                    hint_text(ui, l.pick(
+                        "Для доступа к прошивке, регистрам и EEPROM возьмите аренду свободного слота и дождитесь обновления. Во время приёма доступен мониторинг.",
+                        "Acquire a free slot and wait for refresh before using firmware, register or EEPROM commands. Monitoring stays available during reception.",
+                    ));
+                }
                 let fw = ((ui.available_width() - 32.0) / 3.0).clamp(150.0, 280.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
@@ -519,7 +543,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_secondary(
                         ui,
                         l.pick("Читать журнал", "Read log"),
-                        !busy && fwdiag_log,
+                        !busy && leased && fwdiag_log,
                         l.pick(
                             "Прочитать кольцевой журнал прошивки",
                             "Read the firmware ring log",
@@ -536,7 +560,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_secondary(
                         ui,
                         l.pick("Очистить журнал", "Clear log"),
-                        !busy && fwdiag_log,
+                        !busy && leased && fwdiag_log,
                         l.pick("Очистить кольцевой журнал прошивки", "Clear the firmware ring log"),
                     ) {
                         let req = DiagRequest::FwLogClear {
@@ -550,7 +574,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_secondary(
                         ui,
                         l.pick("Самотест", "Run self-test"),
-                        !busy && fwdiag_selftest,
+                        !busy && leased && fwdiag_selftest,
                         l.pick(
                             "Запустить встроенную проверку прошивки с выбранной маской",
                             "Run the built-in firmware self-test with the selected mask",
@@ -582,7 +606,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_secondary(
                         ui,
                         l.pick("Разблокировать", "Unlock"),
-                        !busy && fwdiag_basic,
+                        !busy && leased && fwdiag_basic,
                         l.pick(
                             "Открыть доступ к защищённым операциям прошивки",
                             "Enable access to protected firmware operations",
@@ -600,7 +624,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         if btn_secondary(
                             ui,
                             l.pick("Заблокировать", "Lock"),
-                            !busy,
+                            !busy && leased,
                             l.pick("Закрыть доступ к защищённым операциям", "Close protected access"),
                         ) {
                             let req = DiagRequest::FwLock { unlock_id: id };
@@ -761,7 +785,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_warning(
                         ui,
                         l.pick("Записать регистр (WREG)", "Write register (WREG)"),
-                        !busy && raw_registers,
+                        !busy && leased && raw_registers,
                         l.pick(
                             "Записать значение в регистр приёмника. Ошибка записи может нарушить приём",
                             "Write a value to a receiver register. A wrong write may disrupt reception",
@@ -825,7 +849,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_secondary(
                         ui,
                         l.pick("Прочитать регистр (RDREG)", "Read register (RDREG)"),
-                        !busy && raw_registers,
+                        !busy && leased && raw_registers,
                         l.pick(
                             "Прочитать значение регистра без изменения состояния",
                             "Read a register value without changing state",
@@ -905,7 +929,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_warning(
                         ui,
                         l.pick("Записать пакет (BATCH)", "Write batch (BATCH)"),
-                        !busy && raw_registers && fwdiag_batch,
+                        !busy && leased && ctx.state.hw.unlock_id.is_some() && raw_registers && fwdiag_batch,
                         l.pick(
                             "Записать несколько регистров одной операцией",
                             "Write several registers in one operation",
@@ -970,7 +994,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_warning(
                         ui,
                         l.pick("Отправить SPI", "Send SPI"),
-                        !busy && raw_registers,
+                        !busy && leased && raw_registers,
                         l.pick(
                             "Отправить слово в тюнер по шине SPI",
                             "Send the word to the tuner over SPI",
@@ -1049,7 +1073,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_secondary(
                         ui,
                         l.pick("Прочитать EEPROM", "Read EEPROM"),
-                        !busy && fwdiag_basic,
+                        !busy && leased && fwdiag_basic,
                         l.pick(
                             "Прочитать область памяти настроек без изменения",
                             "Read a settings memory area without modifying it",
@@ -1140,7 +1164,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_warning(
                         ui,
                         l.pick("Записать EEPROM", "Write EEPROM"),
-                        !busy && ctx.state.hw.confirm_write && fwdiag_eeprom_write,
+                        !busy && leased && ctx.state.hw.unlock_id.is_some() && ctx.state.hw.confirm_write && fwdiag_eeprom_write,
                         l.pick(
                             "Необратимо изменить память настроек приёмника",
                             "Permanently modify the receiver settings memory",
@@ -1201,7 +1225,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                     if btn_danger(
                         ui,
                         l.pick("Перезагрузить в ROM-loader", "Reboot to ROM-loader"),
-                        !busy && ctx.state.hw.confirm_reboot && fwdiag_basic,
+                        !busy && leased && ctx.state.hw.unlock_id.is_some() && ctx.state.hw.confirm_reboot && fwdiag_basic,
                         l.pick(
                             "Перезагрузить приёмник в служебный режим прошивки",
                             "Reboot the receiver into firmware mode",

@@ -54,6 +54,11 @@ public:
 
 private:
     friend class common::CommonRspDevice<Rsp1bDevice, rsp1b::Protocol>;
+
+    int lnaMax(const sdrplay_api_RxChannelParamsT &) const
+    {
+        return rsp1b::maxLnaState(proto_->band());
+    }
 };
 
 } // namespace device

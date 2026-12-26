@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* OpenRSP Diag/Control IPC v2 — wire contract (OpenRSP Diag Protocol 1.0).
+/* OpenRSP Diag/Control IPC v2 — wire contract (OpenRSP Diag Protocol 1.1).
  * See docs/diag-ipc-v2.md. POD only, little-endian, no pointers. */
 #ifndef OPENRSP_DIAG_IPC_V2_H
 #define OPENRSP_DIAG_IPC_V2_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -12,7 +13,7 @@ extern "C" {
 
 #define DIAG_IPC_MAGIC 0x4F525332u /* "ORS2" */
 #define DIAG_IPC_VERSION_MAJOR 1u
-#define DIAG_IPC_VERSION_MINOR 0u
+#define DIAG_IPC_VERSION_MINOR 1u
 #define DIAG_IPC_HEADER_SIZE 32u
 #define DIAG_IPC_MAX_PAYLOAD (1u << 20)
 /* Payload limit advertised by the service in Welcome (pipe/response buffer sizing). */
@@ -41,6 +42,7 @@ extern "C" {
 #define DIAG_SNAP_SECTION_DSP_TIMING 0x00000008u
 #define DIAG_SNAP_SECTION_FWDIAG 0x00000010u
 #define DIAG_SNAP_SECTION_NOTCH 0x00000020u
+#define DIAG_SNAP_SECTION_OVERLOAD 0x00000040u
 
 /* slot_info owner_kind */
 #define DIAG_OWNER_NONE 0u
@@ -172,7 +174,8 @@ enum diag_cap_bit {
     DIAG_CAP_EXTENDED_EXPERIMENTAL = 20,
     DIAG_CAP_CONFIG_APPLY = 21,
     DIAG_CAP_LOG_FILE_PATH = 22,
-    DIAG_CAP_EXTENDED_FS_OVER12 = 23
+    DIAG_CAP_EXTENDED_FS_OVER12 = 23,
+    DIAG_CAP_OVERLOAD_DIAG = 24
 };
 
 #define DIAG_CAP_MASK(b) (1ull << (b))
@@ -428,6 +431,43 @@ typedef struct diag_notch_status {
     uint64_t epoch;
 } diag_notch_status_t;
 
+/* diag_overload_stats_t.state (dsp::agc::OverloadState) */
+#define DIAG_OVERLOAD_STATE_NORMAL 0u
+#define DIAG_OVERLOAD_STATE_HIGH_INPUT 1u
+#define DIAG_OVERLOAD_STATE_ADC_CLIP 2u
+#define DIAG_OVERLOAD_STATE_FRONT_END 3u
+
+/* diag_overload_stats_t.flags */
+#define DIAG_OVERLOAD_FLAG_AGC_ENABLED 0x00000001u
+#define DIAG_OVERLOAD_FLAG_GAIN_AT_LIMIT 0x00000002u
+#define DIAG_OVERLOAD_FLAG_LNA_AT_MAX 0x00000004u
+#define DIAG_OVERLOAD_FLAG_CLIPPING 0x00000008u
+#define DIAG_OVERLOAD_FLAG_VALID 0x00000010u
+
+/* Overload diagnostics (section 0x40, capability bit 24). Levels in 0.1 dBFS;
+ * DIAG_OVERLOAD_DB_X10_INVALID (-2000) marks an unavailable value. */
+typedef struct diag_overload_stats {
+    uint8_t state;
+    uint8_t lna_state;
+    uint8_t lna_max;
+    uint8_t agc_mode;
+    uint32_t flags;
+    int32_t rms_dbfs_x10;
+    int32_t peak_dbfs_x10;
+    int32_t gain_gr_db;
+    int32_t min_gr_db;
+    int32_t max_rms_dbfs_x10;
+    uint32_t transitions;
+    uint64_t clip_samples;
+    uint64_t clip_blocks;
+    uint64_t overload_blocks;
+    uint64_t high_input_blocks;
+    uint64_t blocks;
+    uint64_t last_change_ms;
+} diag_overload_stats_t;
+
+#define DIAG_OVERLOAD_DB_X10_INVALID (-2000)
+
 typedef struct diag_device_snapshot {
     uint16_t slot_id;
     uint8_t hw_ver;
@@ -455,6 +495,7 @@ typedef struct diag_device_snapshot {
     diag_fwdiag_stats_t fw_stats;
     diag_fwdiag_log_t fw_log;
     diag_notch_status_t notch;
+    diag_overload_stats_t overload;
 } diag_device_snapshot_t;
 
 typedef struct diag_log_record {
@@ -815,6 +856,14 @@ static_assert(sizeof(diag_device_params_summary_t) == 56, "device params summary
 static_assert(offsetof(diag_device_snapshot_t, dstats) > 0, "device snapshot layout");
 static_assert(offsetof(diag_log_record_t, text) == 40, "log record layout");
 static_assert(sizeof(diag_log_ring_response_t) <= DIAG_IPC_MAX_PAYLOAD, "log ring response fits payload");
+static_assert(offsetof(diag_device_snapshot_t, overload) == 712, "v1.0 snapshot prefix");
+static_assert(sizeof(diag_device_snapshot_t) == 792, "extended snapshot size");
+static_assert(sizeof(diag_overload_stats_t) == 80, "overload stats size");
+static_assert(offsetof(diag_overload_stats_t, flags) == 4, "overload stats layout");
+static_assert(offsetof(diag_overload_stats_t, rms_dbfs_x10) == 8, "overload stats layout");
+static_assert(offsetof(diag_overload_stats_t, transitions) == 28, "overload stats layout");
+static_assert(offsetof(diag_overload_stats_t, clip_samples) == 32, "overload stats layout");
+static_assert(offsetof(diag_overload_stats_t, last_change_ms) == 72, "overload stats layout");
 static_assert(sizeof(diag_notch_config_t) == 32, "notch config header size");
 static_assert(offsetof(diag_notch_config_t, bandwidth_hz) == 8, "notch config layout");
 static_assert(offsetof(diag_notch_config_t, epoch) == 24, "notch config layout");

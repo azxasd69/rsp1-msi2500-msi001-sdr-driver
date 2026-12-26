@@ -55,6 +55,7 @@ impl DiagClient {
         write_cstr(&mut hello.client_version, env!("CARGO_PKG_VERSION"));
         hello.proto_major = VERSION_MAJOR;
         hello.proto_minor = VERSION_MINOR;
+        hello.desired_features = 1u64 << panel_domain::capabilities::service_cap::OVERLOAD_DIAG;
         let payload =
             match client.request(wire::opcode::HELLO, &to_bytes(&hello), request_timeout_ms) {
                 Ok(p) => p,
@@ -156,11 +157,17 @@ impl DiagClient {
             reserved: 0,
             generation,
         };
-        self.pod(
+        let bytes = self.request(
             wire::opcode::GET_DEVICE_SNAPSHOT,
             &to_bytes(&req),
             timeout_ms,
-        )
+        )?;
+        wire::decode_device_snapshot(&bytes).ok_or_else(|| {
+            DiagError::Protocol(format!(
+                "DeviceSnapshot: unexpected payload size {}",
+                bytes.len()
+            ))
+        })
     }
 
     pub fn log_ring(

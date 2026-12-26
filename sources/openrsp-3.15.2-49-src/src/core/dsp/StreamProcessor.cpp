@@ -353,6 +353,11 @@ void StreamProcessor::processBlock(PacketSource &src, const BlockBuffers &buffer
     double notchFs = fsHz_;
     const bool lif = dcfg_.lif;
 
+    // Inspect the original ADC codes before DC correction can hide or create
+    // saturation. Missing packets leave old buffer contents in their positions.
+    const BlockView view{buffers.xi, buffers.xq, n, dcfg_.ionly, N, spp, fsHz_, fmt};
+    if (N != 0 && upCount == static_cast<int>(N)) hk.rawBlock(view);
+
     // 4. DC offset correction (always called; low IF: xi only, then xq zeroed)
     const bool dcOk = dc_.run(buffers.xi, lif ? nullptr : buffers.xq, n, dcReset || gainConfirmed || reset,
                               params_.dcEnable, N);
@@ -361,7 +366,6 @@ void StreamProcessor::processBlock(PacketSource &src, const BlockBuffers &buffer
     clock.lap(stages::DcOffset);
 
     // 5. power estimate / AGC (RSP1B: never in HDR mode)
-    const BlockView view{buffers.xi, buffers.xq, n, dcfg_.ionly, N, spp, fsHz_};
     if (params_.agcEnable == 0) {
         if (dcCalPeriod_ <= pktCounter_) {
             hk.dcCalPeriod(*this);

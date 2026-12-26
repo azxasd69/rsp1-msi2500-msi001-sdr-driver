@@ -16,7 +16,7 @@ use panel_domain::config::{ConfigApplyResult, ConfigSnapshot, NotchConfig};
 use panel_domain::diag::{
     AuditEntry, DeviceParamsView, DeviceStatsView, DeviceView, DspTimingView, FwInfoView,
     FwLogEntryView, FwLogView, FwStatsView, FwStatusView, LogEntry, LogQuery, LogsPage,
-    MonitorData, NotchStatusView, SlotView, TransportStatsView,
+    MonitorData, NotchStatusView, OverloadStatsView, SlotView, TransportStatsView,
 };
 use panel_domain::diag::{DiagRequest, DiagResponse};
 use panel_domain::domain::ServiceSnapshot as ServicePanelSnapshot;
@@ -454,7 +454,13 @@ impl SystemDiagMonitor {
             } => {
                 let r = client
                     .lease_acquire(slot_id, generation, ttl_ms, 5000)
-                    .map_err(|e| e.reason())?;
+                    .map_err(|e| match e {
+                        DiagError::Service { status: wire::status::IO_ERROR, .. } =>
+                            "Не удалось открыть или подготовить приёмник по USB. Проверьте драйвер и журнал службы (io error).".to_owned(),
+                        DiagError::Service { status: wire::status::NOT_OWNER, .. } =>
+                            "Слот уже занят. Обновите список слотов и проверьте владельца (not owner).".to_owned(),
+                        _ => e.reason(),
+                    })?;
                 Ok(DiagResponse::Lease {
                     lease_id: r.lease_id,
                     ttl_ms: r.ttl_ms,
@@ -880,6 +886,25 @@ fn device_view(s: &wire::DeviceSnapshot) -> DeviceView {
             offsets_count: s.notch.offsets_count,
             rf_count: s.notch.rf_count,
             epoch: s.notch.epoch,
+        },
+        overload: OverloadStatsView {
+            state: s.overload.state,
+            lna_state: s.overload.lna_state,
+            lna_max: s.overload.lna_max,
+            agc_mode: s.overload.agc_mode,
+            flags: s.overload.flags,
+            rms_dbfs_x10: s.overload.rms_dbfs_x10,
+            peak_dbfs_x10: s.overload.peak_dbfs_x10,
+            gain_gr_db: s.overload.gain_gr_db,
+            min_gr_db: s.overload.min_gr_db,
+            max_rms_dbfs_x10: s.overload.max_rms_dbfs_x10,
+            transitions: s.overload.transitions,
+            clip_samples: s.overload.clip_samples,
+            clip_blocks: s.overload.clip_blocks,
+            overload_blocks: s.overload.overload_blocks,
+            high_input_blocks: s.overload.high_input_blocks,
+            blocks: s.overload.blocks,
+            last_change_ms: s.overload.last_change_ms,
         },
     }
 }

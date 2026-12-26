@@ -59,6 +59,7 @@
 #include "core/dsp/DspCommon.h"
 #include "core/dsp/StreamProcessor.h"
 #include "core/dsp/agc/Agc.h"
+#include "core/dsp/agc/OverloadDiagnostics.h"
 #include "core/dsp/agc/PowerEstimation.h"
 #include "core/log/Logger.h"
 #include "platform/Clock.h"
@@ -663,6 +664,11 @@ protected:
     public:
         explicit Hooks(CommonRspDevice &d) : d_(d) {}
 
+        void rawBlock(const dsp::BlockView &v) override
+        {
+            d_.updateOverloadDiagnostics(v);
+        }
+
         void powerEstimate(dsp::StreamProcessor &p, const dsp::BlockView &v) override
         {
             dsp::agc::OverloadContext ctx;
@@ -772,6 +778,12 @@ protected:
     int logTuner() const { return static_cast<int>(ctx_.tuner); }
     sdrplay_api_TunerSelectT overloadTuner() const { return sdrplay_api_Tuner_A; }
     int agcMode() const { return 0; }
+    // Model-specific ranges depend on the RF band and sometimes the active port.
+    template <class Valid> static int highestLna(int maximum, Valid valid)
+    {
+        while (maximum > 0 && !valid(maximum)) --maximum;
+        return maximum;
+    }
     bool hdrActive() const { return false; }
     bool trackArms() const { return true; }
     // A gain write dropped without a confirmation (resyncToggles on a stream (re)start,
@@ -822,6 +834,43 @@ protected:
     void latchDspParams(const Snapshot &s);
     void configureDspAtInit(const Snapshot &s);
     void applyDspRequests(); // engine mutex held
+    // Overload diagnostics (engine mutex held). Keeps the OverloadMonitor and the
+    // DeviceStats overload fields in sync with the processed block.
+    void updateOverloadDiagnostics(const dsp::BlockView &v)
+    {
+        const sdrplay_api_RxChannelParamsT *live = self().liveChannel();
+        const sdrplay_api_RxChannelParamsT &lat = cur_.rx;
+        dsp::agc::OverloadInput in;
+        in.format = v.format;
+        in.gRdB = agcGr_;
+        in.minGr = raw(live ? live->tunerParams.gain.minGr : lat.tunerParams.gain.minGr);
+        in.lnaState = live ? live->tunerParams.gain.LNAstate : lat.tunerParams.gain.LNAstate;
+        in.lnaMax = self().lnaMax(live ? *live : lat);
+        in.agcEnable = proc_.params().agcEnable;
+        in.nowMs = platform::monotonicNanos() / 1000000ull;
+        om_.update(v.xi, v.xq, v.n, v.ionly, in);
+        syncOverloadStats(om_.status());
+    }
+    void syncOverloadStats(const dsp::agc::OverloadStatus &s)
+    {
+        stats_.overloadState = static_cast<std::uint8_t>(s.state);
+        stats_.overloadLnaState = s.lnaState;
+        stats_.overloadLnaMax = s.lnaMax;
+        stats_.overloadAgcMode = s.agcMode;
+        stats_.overloadFlags = s.flags;
+        stats_.overloadRmsDbX10 = s.rmsDbX10;
+        stats_.overloadPeakDbX10 = s.peakDbX10;
+        stats_.overloadGainGrDb = s.gainGrDb;
+        stats_.overloadMinGrDb = s.minGrDb;
+        stats_.overloadMaxRmsDbX10 = s.maxRmsDbX10;
+        stats_.overloadTransitions = s.transitions;
+        stats_.overloadClipSamples = s.clipSamples;
+        stats_.overloadClipBlocks = s.clipBlocks;
+        stats_.overloadBlocks = s.overloadBlocks;
+        stats_.overloadHighInputBlocks = s.highInputBlocks;
+        stats_.overloadBlocksSeen = s.blocks;
+        stats_.overloadLastChangeMs = s.lastChangeMs;
+    }
     void postEvent(sdrplay_api_EventT id, sdrplay_api_TunerSelectT tuner, const sdrplay_api_EventParamsT &p);
     void record(const rsp1b::ErrorRecord &r);
     void logRecord(const rsp1b::ErrorRecord &r)
@@ -860,6 +909,7 @@ protected:
     dsp::StreamProcessor proc_;
     dsp::agc::AgcChannel agc_;
     dsp::agc::PowerEstimator pe_;
+    dsp::agc::OverloadMonitor om_;
     Arm arms_[3]; // indexed by rsp1b::Change
     bool agcReport_ = false;
     int agcGr_ = 0;          // channel gRdB the AGC adds its step to
@@ -981,6 +1031,8 @@ template <class D, class P> void CommonRspDevice<D, P>::configureDspAtInit(const
     agc_.channelInit();
     (void)agc_.control(agcSetPointMin()); // initHardware ignores the result
     pe_.reset();
+    om_.reset();
+    syncOverloadStats(om_.status());
     (void)proto_->takeDspRequests();       // already applied above
     if (ctx_.sink) ctx_.sink->restart();
     dspReady_ = true;

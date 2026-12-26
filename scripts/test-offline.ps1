@@ -9,6 +9,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $compiler = if ($CompilerBin) { Join-Path $CompilerBin 'g++.exe' } else { 'g++' }
 
 foreach ($test in @(
+    @{Name = 'test_overload_diag'; Impl = 'core/dsp/agc/OverloadDiagnostics.cpp'},
     @{Name = 'test_fwdiag'; Impl = 'core/device/common/FwDiag.cpp'},
     @{Name = 'test_notch'; Impl = @('core/dsp/NotchBank.cpp')},
     @{Name = 'test_experimental_formats'; Impl = @('core/device/rsp1b/Rsp1bCalc.cpp', 'core/device/rsp1b/Rsp1bTables.cpp')}
@@ -23,9 +24,16 @@ foreach ($test in @(
     finally { Pop-Location }
 }
 
-# Optional real named-pipe test against a mock host, linked with the x64 service libraries.
+# Optional real named-pipe test against a mock host, linked with the matching service libraries.
 if ($ServiceBuild) {
     $lib = (Resolve-Path -LiteralPath $ServiceBuild).Path
+    $streamTest = Join-Path $out 'test_overload_stream.exe'
+    & $compiler -std=c++20 -O2 -Wall -Wextra -Wpedantic -static "-I$src" "-isystem$inc" `
+        (Join-Path $repo 'analysis/tests/test_overload_stream.cpp') `
+        (Join-Path $lib 'libsdrplay_core.a') (Join-Path $lib 'libsdrplay_platform.a') -ladvapi32 -o $streamTest
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed: test_overload_stream' }
+    & $streamTest
+    if ($LASTEXITCODE -ne 0) { throw "Stream test failed: $LASTEXITCODE" }
     $exe = Join-Path $out 'test_diag_ipc.exe'
     & $compiler -std=c++20 -O2 -Wall -Wextra -Wpedantic "-I$src" "-isystem$inc" `
         (Join-Path $repo 'analysis/tests/test_diag_ipc.cpp') `

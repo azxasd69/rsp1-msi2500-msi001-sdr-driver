@@ -37,6 +37,13 @@ public:
 
 private:
     friend class common::CommonRspDevice<Rsp1aDevice, rsp1a::Protocol>;
+
+    int lnaMax(const sdrplay_api_RxChannelParamsT &) const
+    {
+        return highestLna(9, [this](int state) {
+            return rsp1a::agcLnaValid(proto_->model(), proto_->band(), state);
+        });
+    }
 };
 
 } // namespace device

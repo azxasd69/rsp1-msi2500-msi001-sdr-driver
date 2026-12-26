@@ -57,7 +57,8 @@ public:
                                                   DIAG_CAP_MASK(DIAG_CAP_AUDIT_TAIL) |
                                                   DIAG_CAP_MASK(DIAG_CAP_EXTENDED_EXPERIMENTAL) |
                                                   DIAG_CAP_MASK(DIAG_CAP_CONFIG_APPLY) |
-                                                  DIAG_CAP_MASK(DIAG_CAP_LOG_FILE_PATH);
+                                                  DIAG_CAP_MASK(DIAG_CAP_LOG_FILE_PATH) |
+                                                  DIAG_CAP_MASK(DIAG_CAP_OVERLOAD_DIAG);
     static constexpr std::uint32_t kUnlockTtlMs = 30000;
     static constexpr std::uint32_t kLeaseDefaultTtlMs = 60000;
     static constexpr std::uint32_t kLeaseMaxTtlMs = 300000;

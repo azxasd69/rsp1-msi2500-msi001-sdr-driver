@@ -118,6 +118,28 @@ void fillDeviceStats(const device::common::DeviceStats &s, diag_device_stats_t &
     d.fw_resume = s.fwResume;
 }
 
+void fillOverloadStats(const device::common::DeviceStats &s, diag_overload_stats_t &d)
+{
+    d = diag_overload_stats_t{};
+    d.state = s.overloadState;
+    d.lna_state = s.overloadLnaState;
+    d.lna_max = s.overloadLnaMax;
+    d.agc_mode = s.overloadAgcMode;
+    d.flags = s.overloadFlags;
+    d.rms_dbfs_x10 = s.overloadRmsDbX10;
+    d.peak_dbfs_x10 = s.overloadPeakDbX10;
+    d.gain_gr_db = s.overloadGainGrDb;
+    d.min_gr_db = s.overloadMinGrDb;
+    d.max_rms_dbfs_x10 = s.overloadMaxRmsDbX10;
+    d.transitions = s.overloadTransitions;
+    d.clip_samples = s.overloadClipSamples;
+    d.clip_blocks = s.overloadClipBlocks;
+    d.overload_blocks = s.overloadBlocks;
+    d.high_input_blocks = s.overloadHighInputBlocks;
+    d.blocks = s.overloadBlocksSeen;
+    d.last_change_ms = s.overloadLastChangeMs;
+}
+
 void fillTransportStats(const stream::StreamTransport::Stats &s, diag_transport_stats_t &d)
 {
     d = diag_transport_stats_t{};
@@ -335,7 +357,9 @@ void ServiceCore::fillDeviceSnapshotFromLease(LeaseSession &sess, diag_device_sn
         device::common::DeviceStats ds;
         if (m->diagStats(ds)) {
             fillDeviceStats(ds, out.dstats);
+            fillOverloadStats(ds, out.overload);
             out.sections_mask |= DIAG_SNAP_SECTION_DEVICE_STATS;
+            out.sections_mask |= DIAG_SNAP_SECTION_OVERLOAD;
         }
         device::fwdiag::Info fi;
         if (m->diagFwInfo(fi, true)) {
@@ -390,7 +414,9 @@ void ServiceCore::fillDeviceSnapshotFromDevice(const std::shared_ptr<ServiceDevi
         device::common::DeviceStats ds;
         if (model->diagStats(ds)) {
             fillDeviceStats(ds, out.dstats);
+            fillOverloadStats(ds, out.overload);
             out.sections_mask |= DIAG_SNAP_SECTION_DEVICE_STATS;
+            out.sections_mask |= DIAG_SNAP_SECTION_OVERLOAD;
         }
         device::fwdiag::Info fi;
         if (model->diagFwInfo(fi, true)) {
@@ -764,7 +790,11 @@ diag_status ServiceCore::diagLeaseAcquire(const diag_slot_request_t &req, std::u
         return DIAG_GENERATION_MISMATCH;
     if (leases_[static_cast<std::size_t>(slot)]) return DIAG_BUSY;
     if (s.dev || s.rec.devAvail != 1) return DIAG_NOT_OWNER;
-    if (enumerator_.openDriver(slot) != 0) return DIAG_IO_ERROR;
+    if (const int rc = enumerator_.openDriver(slot); rc != 0) {
+        log_.log(log::Level::Error, __func__, "DevIdx%d: diagnostic lease USB open failed (hwVer=%u, rc=%d)",
+                 slot, static_cast<unsigned>(s.rec.hwVer), rc);
+        return DIAG_IO_ERROR;
+    }
     auto sess = std::make_shared<LeaseSession>();
     sess->generation = gen_[static_cast<std::size_t>(slot)];
     sess->leaseId = leaseId;

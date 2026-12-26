@@ -1,5 +1,14 @@
 # Build and validation report
 
+## v0.2.3 Windows preview
+
+Both PE architectures passed the export and firmware checks. The x64 and x86 tests each ran all 54 Rust workspace tests and six C++ suites. Those suites cover the firmware diagnostic parser, notch bank, experimental packet formats, overload classification, raw stream processing and a mock service on a separate named pipe. Both native panel executables completed `--selftest` against the previously installed service and enumerated one RSP1. Each hardware test program was compiled for both architectures.
+
+The custom API path tests cover a non-system drive with spaces and reject relative, remote and malformed paths. The original reporter's installation and the RSP1B lease failure remain to be checked on those systems. The service update, physical overload response and installer rollback were not exercised on the development host.
+
+## Earlier validation
+
+
 Validation date: 20 December 2026. A separate source-only working tree was created without the original installation snapshot, compiled binaries or raw RF/USB captures. The Windows builds used a separately extracted libusb 1.0.30 release archive with matching SHA-256, GCC 16.2.0, CMake 4.5.2, Ninja 1.13.2 and SDCC 4.6.0.
 
 ## Verified builds
