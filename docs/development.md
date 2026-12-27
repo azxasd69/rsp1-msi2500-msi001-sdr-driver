@@ -1,8 +1,43 @@
 # Development and builds
 
-## Toolchain
+## MSVC from Command Prompt
 
-The validated Windows configuration uses PowerShell 7, CMake 4.5.2, Ninja 1.13.2, GCC/MinGW-w64 16.2.0 with POSIX threads for x86 and x64, SDCC 4.6.0 and GNU binutils. Python 3.11 or later is used for analysis tools; install the optional dependencies with `pip install -r requirements.txt`.
+Use Visual Studio 2022 or Build Tools 2022 with **Desktop development with C++**, the v143 x86/x64 tools, a Windows SDK and CMake on PATH. Tested with MSVC 19.44, SDK 10.0.26100.0 and CMake 4.5.2. The Visual Studio generator selects the compiler even when Octave's GCC is on PATH. Check the first configure log for `The CXX compiler identification is MSVC`. If CMake cannot find the generator, run `where cmake` and `cmake --help` to check which executable is running. Use a fresh build directory per architecture, separate from MinGW caches.
+
+Run from the repository root in `cmd.exe` (or from `project` in the corresponding-source archive). These commands build the C++ service, API DLL and import library, WinUSB helper, RSP information tool and offline tests. They do not install or start a service, access the receiver or rebuild firmware.
+
+**x64**
+
+```bat
+cmake -S sources/openrsp-3.15.2-49-src -B build/native/x64 -G "Visual Studio 17 2022" -A x64 -DSDRPLAY_OFFLINE_TESTS=ON
+cmake --build build/native/x64 --config Release --parallel 4
+ctest --test-dir build/native/x64 -C Release --output-on-failure --no-tests=error
+```
+
+**x86** (Visual Studio calls it `Win32`)
+
+```bat
+cmake -S sources/openrsp-3.15.2-49-src -B build/native/x86 -G "Visual Studio 17 2022" -A Win32 -DSDRPLAY_OFFLINE_TESTS=ON
+cmake --build build/native/x86 --config Release --parallel 4
+ctest --test-dir build/native/x86 -C Release --output-on-failure --no-tests=error
+```
+
+After the first configure you can open `sdrplay_open_api.sln` in Visual Studio or run MSBuild directly from a VS 2022 Developer Command Prompt. These incremental commands reuse the generated projects:
+
+```bat
+msbuild build/native/x64/sdrplay_open_api.sln /m:4 /p:Configuration=Release /p:Platform=x64
+msbuild build/native/x86/sdrplay_open_api.sln /m:4 /p:Configuration=Release /p:Platform=Win32
+```
+
+For Debug, replace `Release` with `Debug` in the build and test commands. After changing C++ files rerun only the build and test lines. To build just the client and service use `cmake --build build/native/x64 --config Release --target sdrplay_api sdrplay_apiService`. Build the full set before running CTest. The x86 and x64 IPC tests use the same test pipe, so run the architecture suites one at a time.
+
+Find `sdrplay_api.dll`, `sdrplay_api.lib`, `sdrplay_apiService.exe` and `openrsp_winusb.exe` under `build/native/<arch>/<config>/`. The client and service use the static MSVC runtime. CMake downloads and verifies libusb 1.0.30. During configuration CMake may print `Looking for pthread_create in pthread - not found` while probing for thread support. With MSVC, `Found Threads: TRUE` and a successful configure are sufficient. For an offline configure, append `"-DSDRPLAY_WINDOWS_LIBUSB_SRC=C:/deps/libusb-1.0.30"` to each configure command, pointing to the extracted release containing `msvc/config.h` and `libusb/core.c`.
+
+The service needs a matching firmware set at runtime. The host-only MSVC build skips SDCC, GNU make, PowerShell and MinGW. To prepare firmware separately see [firmware-only build](#firmware-only-build). The [Rust panel](#service-panel-and-control-channel-tests) has its own build. For the installer layout use the release procedure below.
+
+## MinGW-w64 and firmware for Windows packaging
+
+The validated MinGW configuration uses PowerShell 7, CMake 4.5.2, Ninja 1.13.2, GCC/MinGW-w64 16.2.0 with POSIX threads for x86 and x64, SDCC 4.6.0 and GNU binutils. Python 3.11 or later is used for analysis tools; install the optional dependencies with `pip install -r requirements.txt`.
 
 From the repository root:
 
@@ -64,7 +99,7 @@ g++ -print-file-name=libwinpthread.a
 A bare archive name in the output means the compiler did not find that file. Keep the import and static libraries under their original names.
 
 
-The service uses `std::condition_variable::wait_for`. On MinGW GCC with the POSIX thread model, this can reference `pthread_cond_timedwait64`. CMake's generic thread check can succeed even when a later static link would select an incompatible archive. Windows builds now resolve `libwinpthread.a` through the selected compiler, link it after the platform objects and test a static timed wait at configure time. The probe only links the program, so it also works for cross-compilation.
+The service uses `std::condition_variable::wait_for`. On MinGW GCC with the POSIX thread model, this can reference `pthread_cond_timedwait64`. CMake's generic thread check can succeed even when a later static link would select an incompatible archive. MinGW builds resolve `libwinpthread.a` through the selected compiler, link it after the platform objects and test a static timed wait at configure time. The probe only links the program, so it also works for cross-compilation.
 
 If configuration fails, run these commands with the same compiler selected in CMake. In PowerShell, quote the entire `-print-file-name` argument.
 
@@ -75,7 +110,7 @@ g++ '-print-file-name=libwinpthread.a'
 g++ '-print-file-name=libpthread.a'
 ```
 
-Compare the returned paths with the compiler and archive reported by CMake. Select one matching MinGW-w64 POSIX toolchain per architecture, including its headers, GCC libraries, binutils and winpthreads. Configure a fresh build directory after a toolchain change. The standalone Rust panel builds with MSVC and the Windows SDK using the commands below. The full Windows service build uses GNU linker options and GNU target-specific source files. MSVC and clang-cl are unverified for the service.
+Compare the returned paths with the compiler and archive reported by CMake. Select one matching MinGW-w64 POSIX toolchain per architecture, including its headers, GCC libraries, binutils and winpthreads. Configure a fresh build directory after a toolchain change. For a native Visual C++ build use the [MSVC commands](#msvc-from-command-prompt) in a separate directory. They bypass the MinGW toolchain and its static pthread requirement.
 
 ## Firmware-only build
 
@@ -87,6 +122,8 @@ pwsh -NoProfile -File scripts/build-firmware.ps1 -Variant all -Diag 2 -OutDir bu
 See [firmware configuration and protocol](firmware.md). Separate output directories avoid mixing manifests and object files from different configurations.
 
 ## Offline validation
+
+For MSVC use the CTest commands above. For MinGW builds with firmware use the following commands.
 
 ```powershell
 pwsh -NoProfile -File scripts/test-offline.ps1 -CompilerBin 'C:\toolchains\mingw64\bin'

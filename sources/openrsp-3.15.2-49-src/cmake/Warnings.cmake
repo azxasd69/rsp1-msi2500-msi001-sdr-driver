@@ -2,7 +2,9 @@
 # MSVC at /W4. SDRPLAY_WERROR=ON turns warnings into errors (CI default).
 function(sdrplay_set_warnings target)
   if(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+    # Keep portable CRT calls (std::getenv, std::strerror, etc.) in shared sources.
+    target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(${target} PRIVATE /W4 /permissive-)
     if(SDRPLAY_WERROR)
       target_compile_options(${target} PRIVATE /WX)
     endif()

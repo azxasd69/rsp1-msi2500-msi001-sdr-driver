@@ -16,6 +16,10 @@
 
 #include "core/dsp/Kernels.h"
 
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>
+#endif
+
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -136,6 +140,18 @@ const Kernels kScalar = {
 #if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && \
     (defined(__GNUC__) || defined(__clang__))
 #define OPENRSP_X86_CPU_PROBE 1
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+bool supportsAvx2()
+{
+    int cpu[4]{};
+    __cpuid(cpu, 0);
+    if (cpu[0] < 7) return false;
+    __cpuidex(cpu, 1, 0);
+    constexpr int osxsaveAndAvx = (1 << 27) | (1 << 28);
+    if ((cpu[2] & osxsaveAndAvx) != osxsaveAndAvx || (_xgetbv(0) & 6) != 6) return false;
+    __cpuidex(cpu, 7, 0);
+    return (cpu[1] & (1 << 5)) != 0;
+}
 #endif
 
 std::atomic<const Kernels *> g_test{nullptr};
@@ -167,6 +183,12 @@ const std::vector<const Kernels *> &availableKernels()
             if (const Kernels *k = simd::avx2Kernels()) v.push_back(k);
         }
         if (const Kernels *k = simd::avx512Kernels()) v.push_back(k);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        // SSE2 is the MSVC x86/x64 baseline. Probe before entering the /arch:AVX2 file.
+        if (const Kernels *k = simd::sse2Kernels()) v.push_back(k);
+        if (supportsAvx2()) {
+            if (const Kernels *k = simd::avx2Kernels()) v.push_back(k);
+        }
 #else
         for (const Kernels *k : {simd::sse2Kernels(), simd::avx2Kernels(), simd::avx512Kernels(), simd::neonKernels()})
             if (k) v.push_back(k);

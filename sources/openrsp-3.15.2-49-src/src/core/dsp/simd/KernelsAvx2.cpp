@@ -202,15 +202,15 @@ void iqBalanceT(std::int16_t *xi, std::int16_t *xq, std::uint32_t n, const int *
     std::uint32_t k = 0;
     for (; k + 16 <= n; k += 16) {
         __m256i a = ld2(xi + k), b = ld2(xq + k);
-        if (M0 == 1) a = scaleQ15v(a, c0);
-        if (M0 == 2) b = scaleQ15v(b, c0);
+        if constexpr (M0 == 1) a = scaleQ15v(a, c0);
+        if constexpr (M0 == 2) b = scaleQ15v(b, c0);
         s0 = addAbs16(s0, a);
         s1 = addAbs16(s1, b);
         const __m256i lo = _mm256_unpacklo_epi16(a, b), hi = _mm256_unpackhi_epi16(a, b);
         a = wrapPack(_mm256_srai_epi32(_mm256_madd_epi16(lo, kd), 15), _mm256_srai_epi32(_mm256_madd_epi16(hi, kd), 15));
         b = wrapPack(_mm256_srai_epi32(_mm256_madd_epi16(lo, ks), 15), _mm256_srai_epi32(_mm256_madd_epi16(hi, ks), 15));
-        if (M1 == 1) a = scaleQ15v(a, c1);
-        if (M1 == 2) b = scaleQ15v(b, c1);
+        if constexpr (M1 == 1) a = scaleQ15v(a, c1);
+        if constexpr (M1 == 2) b = scaleQ15v(b, c1);
         s2 = addAbs16(s2, a);
         s3 = addAbs16(s3, b);
         st2(xi + k, a);
@@ -430,10 +430,13 @@ const Kernels *avx2Kernels()
 #if defined(__GNUC__)
     // libgcc/compiler-rt check CPUID and that the OS saves the YMM state (XGETBV).
     static const bool ok = __builtin_cpu_supports("avx2");
-#else
-    static const bool ok = false; // MSVC: not wired (no __cpuid/_xgetbv probe yet)
-#endif
     return ok ? &kAvx2 : nullptr;
+#elif defined(_MSC_VER)
+    // The MSVC dispatcher already checked CPUID and XGETBV in baseline code.
+    return &kAvx2;
+#else
+    return nullptr;
+#endif
 }
 } // namespace simd
 } // namespace dsp

@@ -158,15 +158,15 @@ void iqBalanceT(std::int16_t *xi, std::int16_t *xq, std::uint32_t n, const int *
     std::uint32_t k = 0;
     for (; k + 8 <= n; k += 8) {
         __m128i a = ld(xi + k), b = ld(xq + k);
-        if (M0 == 1) a = scaleQ15v(a, c0);
-        if (M0 == 2) b = scaleQ15v(b, c0);
+        if constexpr (M0 == 1) a = scaleQ15v(a, c0);
+        if constexpr (M0 == 2) b = scaleQ15v(b, c0);
         s0 = addAbs16(s0, a);
         s1 = addAbs16(s1, b);
         const __m128i lo = _mm_unpacklo_epi16(a, b), hi = _mm_unpackhi_epi16(a, b);
         a = wrapPack(_mm_srai_epi32(_mm_madd_epi16(lo, kd), 15), _mm_srai_epi32(_mm_madd_epi16(hi, kd), 15));
         b = wrapPack(_mm_srai_epi32(_mm_madd_epi16(lo, ks), 15), _mm_srai_epi32(_mm_madd_epi16(hi, ks), 15));
-        if (M1 == 1) a = scaleQ15v(a, c1);
-        if (M1 == 2) b = scaleQ15v(b, c1);
+        if constexpr (M1 == 1) a = scaleQ15v(a, c1);
+        if constexpr (M1 == 2) b = scaleQ15v(b, c1);
         s2 = addAbs16(s2, a);
         s3 = addAbs16(s3, b);
         st(xi + k, a);

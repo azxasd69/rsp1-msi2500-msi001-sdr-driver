@@ -17,6 +17,15 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=." "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
 endif()
 
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  add_compile_definitions(NOMINMAX)
+  add_compile_options(/utf-8)
+  if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    add_compile_options(/MP4)
+  endif()
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF) # no GNU extensions (MSVC / NDK portability)
@@ -212,7 +221,7 @@ add_executable(sdrplay_apiService ${SRC}/service/main.cpp)
 target_link_libraries(sdrplay_apiService PRIVATE sdrplay_core sdrplay_platform_usb)
 target_compile_definitions(sdrplay_apiService PRIVATE SDRPLAY_FIRMWARE_DIR="${SDRPLAY_FIRMWARE_DIR}")
 # In the build tree the daemon finds the firmware through <exe dir>/firmware.
-if(NOT EXISTS ${CMAKE_CURRENT_BINARY_DIR}/firmware)
+if(NOT MSVC AND NOT EXISTS ${CMAKE_CURRENT_BINARY_DIR}/firmware)
   file(CREATE_LINK ${CMAKE_CURRENT_SOURCE_DIR}/firmware ${CMAKE_CURRENT_BINARY_DIR}/firmware SYMBOLIC)
 endif()
 sdrplay_set_warnings(sdrplay_apiService)
@@ -230,8 +239,8 @@ install(TARGETS sdrplay_apiService RUNTIME DESTINATION /opt/sdrplay_api)
 # ${SDRPLAY_FIRMWARE_DIR}/own by default (no sdcc needed). SDRPLAY_OWN_FIRMWARE=ON (and sdcc + make
 # found, firmware/src/Makefile present) rebuilds the three images + manifest.sha256 from source into
 # <build>/fw_own (never <build>/firmware, a symlink into the source tree) and installs those instead.
-# Without the prebuilt images (firmware/own) the firmware is always built from source, and sdcc
-# is required.
+# MSVC can build the host binaries independently. Other toolchains require SDCC
+# when there are no prebuilt images.
 set(SDRPLAY_OWN_FIRMWARE_DIR "${PROJECT_SOURCE_DIR}/firmware/own" CACHE PATH
     "Directory with already built own firmware and its SHA-256 manifest")
 if(EXISTS "${SDRPLAY_OWN_FIRMWARE_DIR}/manifest.sha256")
@@ -239,7 +248,7 @@ if(EXISTS "${SDRPLAY_OWN_FIRMWARE_DIR}/manifest.sha256")
 else()
   set(_fw_prebuilt OFF)
 endif()
-if(_fw_prebuilt)
+if(_fw_prebuilt OR MSVC)
   option(SDRPLAY_OWN_FIRMWARE "Build and install our own RSP bridge firmware (firmware/src, needs sdcc)" OFF)
 else()
   set(SDRPLAY_OWN_FIRMWARE ON)
@@ -252,9 +261,8 @@ if(NOT SDRPLAY_FIRMWARE_DEFAULT MATCHES "^[A-Za-z0-9._-]+$" OR SDRPLAY_FIRMWARE_
 endif()
 # PUBLIC: every user of service/Firmware.h (service, tests, embedded services) sees the same default.
 target_compile_definitions(sdrplay_core PUBLIC SDRPLAY_FIRMWARE_DEFAULT_SET="${SDRPLAY_FIRMWARE_DEFAULT}")
-if(NOT SDRPLAY_OWN_FIRMWARE)
-  # Default: the committed prebuilt release images (make -C firmware/src own; `make check` proves
-  # they are this source). No sdcc needed to build or package.
+if(_fw_prebuilt AND NOT SDRPLAY_OWN_FIRMWARE)
+  # Install an existing firmware set without recompiling it.
   install(FILES "${SDRPLAY_OWN_FIRMWARE_DIR}/fw_common.bin"
                 "${SDRPLAY_OWN_FIRMWARE_DIR}/fw_rsp1.bin"
                 "${SDRPLAY_OWN_FIRMWARE_DIR}/fw_rspduo.bin"
@@ -320,6 +328,11 @@ add_subdirectory(src/tools/rsp_info)
 # openrsp_winusb: the Windows installer's WinUSB driver package helper.
 if(SDRPLAY_WINDOWS_NATIVE)
   add_subdirectory(src/tools/openrsp_winusb)
+  option(SDRPLAY_OFFLINE_TESTS "Build the Windows hardware-free regression tests" OFF)
+  if(SDRPLAY_OFFLINE_TESTS)
+    enable_testing()
+    add_subdirectory(../../analysis/tests offline-tests)
+  endif()
 endif()
 
 if(SDRPLAY_PLATFORM STREQUAL "android")

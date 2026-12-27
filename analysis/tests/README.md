@@ -1,6 +1,10 @@
 # Offline tests
 
-The tests use the current source tree and require no receiver or running service. From the repository root:
+The tests use the current source tree and require no receiver or running service.
+
+For MSVC, follow the [x64 and Win32 CMake instructions](../../docs/development.md#msvc-from-command-prompt). Enable `SDRPLAY_OFFLINE_TESTS`, build the default targets and run CTest for the same configuration. The eight checks cover overload diagnostics, firmware diagnostics, notch filtering, experimental formats, stream ordering, packet unpacking across available SIMD variants, a mock diagnostic pipe and a client linked through the new API import library. The hardware tools are excluded.
+
+For MinGW, from the repository root:
 
 ```powershell
 pwsh -NoProfile -File scripts/test-offline.ps1 -CompilerBin 'C:\toolchains\mingw64\bin'

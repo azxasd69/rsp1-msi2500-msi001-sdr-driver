@@ -218,7 +218,7 @@ AgcDecision AgcChannel::evalCtrlEn(double powDb, const AgcGainState &g)
     const double e = static_cast<double>(p_.setPoint_dBfs) - powDb;
     const bool lnaSame = lastLna_ == g.lnaState;
     std::int32_t step = 0;
-    bool small = true;   // |step| below the minimum worth applying
+    bool belowMinStep = true;   // |step| below the minimum worth applying
 
     if (e <= -1.0 || 1.0 <= e) {
         // Smallest step worth applying: |e|/2 rounded, at least 1 dB.
@@ -246,14 +246,14 @@ AgcDecision AgcChannel::evalCtrlEn(double powDb, const AgcGainState &g)
         }
         if (accumulate) {
             step = truncToI32(-ctrlAcc_);
-            small = step < minStep && -minStep < step;
+            belowMinStep = step < minStep && -minStep < step;
         }
     } else {
         phase_ = CtrlPhase::Settled;
     }
 
     if (holdingOff()) return {};
-    if (small && !forced_ && lnaSame) return {};
+    if (belowMinStep && !forced_ && lnaSame) return {};
     ctrlAcc_ = ctrlAcc_ + static_cast<double>(step);   // keep the fractional residue
     return applyUnlessAtLimit(step, g, lnaSame);
 }

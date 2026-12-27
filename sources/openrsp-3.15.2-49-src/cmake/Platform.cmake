@@ -39,7 +39,7 @@ find_package(PkgConfig QUIET)
 
 # libusb-1.0 is the only USB API on every OS.
 set(SDRPLAY_HAVE_LIBUSB OFF)
-if(PKG_CONFIG_FOUND)
+if(PKG_CONFIG_FOUND AND NOT MSVC)
   pkg_check_modules(LIBUSB IMPORTED_TARGET libusb-1.0)
   if(LIBUSB_FOUND)
     set(SDRPLAY_HAVE_LIBUSB ON)
@@ -51,7 +51,7 @@ if(SDRPLAY_PLATFORM STREQUAL "android")
   include(${CMAKE_CURRENT_LIST_DIR}/../src/platform/android/Android.cmake)
 endif()
 
-# Windows (MinGW): native platform layer, libusb from source, API 3.15 DLL name/exports/ordinals
+# Windows (MSVC or MinGW): native platform layer, libusb from source, API 3.15 DLL name/exports/ordinals
 # (cmake/Windows.cmake sets SDRPLAY_WINDOWS_NATIVE).
 set(SDRPLAY_WINDOWS_NATIVE OFF)
 if(WIN32)

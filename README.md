@@ -154,7 +154,17 @@ The maintainer confirmed operation with a physical receiver for v0.2.3. On both 
 <details>
 <summary>Build the Windows service and client DLLs</summary>
 
-Install PowerShell 7, CMake, Ninja, MinGW-w64 with POSIX threads, SDCC and binutils. From the repository root, use the matching compiler paths for a dual-architecture build.
+**Visual Studio 2022 / MSVC** — From Command Prompt at the repository root, with the C++ desktop tools, Windows SDK and CMake installed:
+
+```bat
+cmake -S sources/openrsp-3.15.2-49-src -B build/native/x64 -G "Visual Studio 17 2022" -A x64 -DSDRPLAY_OFFLINE_TESTS=ON
+cmake --build build/native/x64 --config Release --parallel 4
+ctest --test-dir build/native/x64 -C Release --output-on-failure --no-tests=error
+```
+
+For x86 use `-A Win32` and `build/native/x86`. The [MSVC instructions for both architectures](docs/development.md#msvc-from-command-prompt) cover incremental builds, offline libusb and output files. This builds the Windows binaries independently of the 8051 firmware.
+
+**MinGW-w64 with firmware** — Install PowerShell 7, CMake, Ninja, MinGW-w64 with POSIX threads, SDCC and binutils. From the repository root, use the matching compiler paths for a dual-architecture build.
 
 ```powershell
 pwsh -NoProfile -File scripts/build-windows.ps1 -Architecture all `

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// These assertions are the test, including in Release builds.
+#undef NDEBUG
 #include "core/device/rsp1b/Rsp1bCalc.h"
 #include "sdrplay_api.h"
 

@@ -129,10 +129,18 @@ private:
 
     std::unique_ptr<std::uint8_t[]> buf_;
     const std::size_t cap_;
+    // Cache-line padding between producer and consumer counters is intentional.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
     alignas(64) std::atomic<std::uint64_t> head_{0};
     alignas(64) std::atomic<std::uint64_t> tail_{0};
     std::uint32_t seenGen_ = 0; // consumer-local
     alignas(64) std::atomic<std::uint64_t> resetPoint_{0};
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     std::atomic<std::uint32_t> resetGen_{0};
     std::atomic<std::uint64_t> dropped_{0};
 };

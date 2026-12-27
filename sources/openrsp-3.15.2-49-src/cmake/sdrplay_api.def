@@ -1,7 +1,7 @@
 ; sdrplay_api.dll export definition = the SDRplay API 3.15 Windows export table.
 ; 24 named exports, ordinals 1-24 (= alphabetical order of the names), no data exports.
-; Ordinal 1 is the MSVC-decorated C++ name of sdrplay_api_GetInternalParams; our C++
-; implementation (src/client/api.cpp) carries the GCC name, aliased here.
+; Ordinal 1 is the MSVC-decorated C++ name of sdrplay_api_GetInternalParams.
+; MinGW needs the alias below. MSVC already emits the public name.
 ; This file is the x64 spelling; cmake/Windows.cmake derives the x86 file (32-bit pointer
 ; arguments) from it. x86 exports are __cdecl and undecorated (API 3.15 ABI).
 LIBRARY sdrplay_api
