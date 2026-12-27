@@ -1,4 +1,25 @@
-# RSP1 SDR Driver v0.2.3 — Windows release
+# RSP1 SDR Driver v0.2.4 — Windows release
+
+## What's new in v0.2.4
+
+- **[Custom API installations](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/issues/3).** RSP Service Panel checks `Install_Dir` in both registry views before inferring a location from the service. It preserves version folders like `APIs\v3.15` and uses the DLL matching the panel's architecture. Refresh retries the search and displays the file that loaded.
+- **DLL error 126.** If the API file exists, the panel now flags a possible missing dependency. It also distinguishes a bad image or architecture mismatch and tries other eligible candidates. Elevated sessions check permissions on additional installation paths.
+- **Windows service builds.** CMake resolves the MinGW target compiler's static winpthreads archive and checks a timed wait during configuration. Build verification rejects dynamic MinGW runtime dependencies. [Toolchain troubleshooting](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.4/docs/development.md#mingw-static-thread-runtime)
+
+## Choose a Windows package
+
+| Operating system | Setup including the control panel | ZIP including the control panel |
+| --- | --- | --- |
+| Windows 10/11 x64 | [x64 installer](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-windows-x64-setup.exe) | [x64 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-windows-x64.zip) |
+| Windows 10 x86 | [x86 installer](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-windows-x86-setup.exe) | [x86 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-windows-x86.zip) |
+
+**Testing issue #3 with an existing API installation?** Extract the ZIP for your Windows architecture and launch `payload\Panel\rsp-service-panel.exe` as a standard user. Check the API DLL path and API version on **Service**. This lets you test discovery without installing or restarting a service. Please [report your result in #3](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/issues/3).
+
+For a full upgrade, check [SHA256SUMS.txt](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/SHA256SUMS.txt) and follow [installation and rollback](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/blob/v0.2.4/packaging/windows/INSTALL.md). Both installers are unsigned. The x64 package includes both x64 and x86 API client DLLs.
+
+## Verification
+
+Each architecture passed 57 Rust tests and six offline C++ suites. Both panels found an RSP1 via the existing service. Isolated registry tests loaded project DLLs from a versioned directory on x64 and x86. The vendor installation in #3 still needs confirmation. Firmware uses the same DIAG=1 build settings as v0.2.3.
 
 ## Changes in v0.2.3
 

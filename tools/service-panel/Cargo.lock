@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "panel-app"
-version = "0.1.0"
+version = "0.2.4"
 dependencies = [
  "eframe",
  "panel-backend",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "panel-backend"
-version = "0.1.0"
+version = "0.2.4"
 dependencies = [
  "panel-domain",
  "windows-sys 0.61.2",
@@ -1308,11 +1308,11 @@ dependencies = [
 
 [[package]]
 name = "panel-domain"
-version = "0.1.0"
+version = "0.2.4"
 
 [[package]]
 name = "panel-ui"
-version = "0.1.0"
+version = "0.2.4"
 dependencies = [
  "eframe",
  "panel-domain",

@@ -1,5 +1,13 @@
 # Build and validation report
 
+## v0.2.4 Windows release
+
+The x64 and x86 service and client builds passed the PE architecture, export, static runtime and firmware checks. Each architecture passed six offline C++ suites and 57 Rust tests. Both release panels reported API 3.15 and detected one receiver through the installed service. The new service was built offline. The installer and rollback were not run on the development host.
+
+An isolated process redirected its registry reads to a temporary test key. The x64 and x86 clients each loaded the project DLL under a versioned API path with spaces. The checks covered REG_SZ and REG_EXPAND_SZ, an invalid first candidate, fallback to the service layout and Windows loader error 126 for a missing dependency. They did not exercise the reporter's proprietary DLL or his elevated session.
+
+On x86 and x64, a deliberately incompatible MinGW archive reproduced the timed-wait linker error in the actual service link. Selecting the compiler's own static winpthreads archive resolved it. A toolchain with only an import library still needs the matching static runtime for the packaged build.
+
 ## v0.2.3 Windows release
 
 Both PE architectures passed the export and firmware checks. The x64 and x86 tests each ran all 54 Rust workspace tests and six C++ suites. Those suites cover the firmware diagnostic parser, notch bank, experimental packet formats, overload classification, raw stream processing and a mock service on a separate named pipe. Both native panel executables completed `--selftest` against the previously installed service and enumerated one RSP1. Each hardware test program was compiled for both architectures.

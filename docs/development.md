@@ -14,6 +14,25 @@ pwsh -NoProfile -File scripts/build-windows.ps1 -Architecture all -CompilerBinX6
 
 The script generates firmware under `build/firmware/diag1` and configures CMake to use that generated directory. Windows DLLs and services are written to `build/windows/x64` and `build/windows/x86`. The default service and DSP targets are baseline builds, with architecture-specific SIMD files and runtime dispatch. No proprietary API headers or existing firmware images are needed to compile.
 
+### Panel-only and incremental builds from Command Prompt
+
+To rebuild just the panel, use the Rust MSVC toolchain and Windows prerequisites listed under [Service panel and control-channel tests](#service-panel-and-control-channel-tests). From the repository root in `cmd.exe`:
+
+```bat
+cd tools\service-panel
+cargo build --locked --release -p panel-app --target x86_64-pc-windows-msvc
+```
+
+For x86, use the `i686-pc-windows-msvc` target. The panel loads the API at runtime, so building the panel alone skips firmware and CMake.
+
+The full Windows script invokes the firmware builder once per run before the architecture loop. For C++ changes after a successful configuration, reuse the existing build directory from the repository root:
+
+```bat
+cmake --build build\windows\x64 --target sdrplay_api sdrplay_apiService
+```
+
+Use the same compiler directory on PATH as during configuration. Repeat with `x86` and its own compiler if needed. A new build directory requires a fresh configuration. The file `sources\openrsp-3.15.2-49-src\firmware\src\main.c` is a regular tracked file. In the corresponding-source ZIP, run commands from `project`. If SDCC reports a missing input, verify the extracted path and the checkout with `git ls-files -s -- sources/openrsp-3.15.2-49-src/firmware/src/main.c` in a Git clone.
+
 ### Custom API installations
 
 The Windows API installer writes `Install_Dir` under `HKLM\SOFTWARE\SDRplay\Service\API`. Both `REG_SZ` and `REG_EXPAND_SZ` are supported. The panel checks the registry view matching the process first, then the other view. The x86 process always appends `x86\sdrplay_api.dll`, even when the path came from the 64-bit view. It also checks the registered service layout and Program Files. If a candidate fails to load or lacks a required export, the panel tries the remaining candidates and reports the working path. If all fail, inspect the individual error messages.
@@ -32,6 +51,18 @@ This override selects a single file until you remove it or close this shell. An 
 - **Error 193:** check that the DLL is a valid PE for the panel architecture. The x86 panel needs the 32-bit API on 64-bit Windows too.
 
 ### MinGW static thread runtime
+
+An error in `testCCompiler.c` occurs during CMake's initial compiler check, before the project can select an archive. With `-static`, `-lpthread` needs a compatible static library. The import library `libpthread.dll.a` is for dynamic linking. A GCC bundled with an application such as Octave can lack the static runtime. Use a standalone MinGW-w64 POSIX distribution and confirm the compiler's library paths in Command Prompt:
+
+```bat
+where gcc
+where g++
+gcc -print-file-name=libpthread.a
+g++ -print-file-name=libwinpthread.a
+```
+
+A bare archive name in the output means the compiler did not find that file. Keep the import and static libraries under their original names.
+
 
 The service uses `std::condition_variable::wait_for`. On MinGW GCC with the POSIX thread model, this can reference `pthread_cond_timedwait64`. CMake's generic thread check can succeed even when a later static link would select an incompatible archive. Windows builds now resolve `libwinpthread.a` through the selected compiler, link it after the platform objects and test a static timed wait at configure time. The probe only links the program, so it also works for cross-compilation.
 
