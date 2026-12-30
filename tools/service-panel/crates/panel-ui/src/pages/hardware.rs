@@ -376,7 +376,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut PageContext<'_>) {
                         .on_hover_text(if caps.service_supported(panel_domain::capabilities::service_cap::EXTENDED_FS_OVER12) {
                             l.pick("Старая служба допускает 15,95 Мвыб/с, но этот режим может нарушить последующие скорости. В новой службе предел снижен.", "An older service allows 15.95 MS/s but that mode may corrupt later rates. The new service has a lower limit.")
                         } else {
-                            l.pick("Разрешить частоту дискретизации выше 10 Мвыб/с, до 12,084 Мвыб/с.", "Allow sample rates above 10 MS/s, up to 12.084 MS/s.")
+                            l.pick("Разрешить частоту дискретизации выше 10 Мвыб/с, до 12,084 Мвыб/с.", "Since v0.2.6, RSP1 Bulk with zero IF supports exactly 12 MS/s without this flag. Enable it for experimental rates above 10 through 12.083904 MS/s.")
                         })
                         .changed()
                     {

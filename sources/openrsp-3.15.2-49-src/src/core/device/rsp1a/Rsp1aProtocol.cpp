@@ -208,6 +208,13 @@ struct LimitError {
     std::string msg;
 };
 
+bool allowHighRate(Model model, const sdrplay_api_DevParamsT &d,
+                   const sdrplay_api_RxChannelParamsT &c, std::uint32_t flags)
+{
+    return (flags & kExpFsOver10) != 0 ||
+           standard12Msps(model, d.fsFreq.fsHz, raw(d.mode) == 1, raw(c.tunerParams.ifType) == 0);
+}
+
 bool validateParams(Model model, const sdrplay_api_DevParamsT &d, const sdrplay_api_RxChannelParamsT &c, int tuner,
                     LimitError &e, bool allowOver10)
 {
@@ -325,7 +332,7 @@ int Protocol::init()
     if (rxShared_) c = *rxShared_;
     exp_ = extFlags_ ? *extFlags_ : 0u;
     LimitError le;
-    if (!validateParams(model_, d, c, curTuner_, le, (exp_ & kExpFsOver10) != 0u)) {
+    if (!validateParams(model_, d, c, curTuner_, le, allowHighRate(model_, d, c, exp_))) {
         err(__FILE__, le.fn, le.line, le.msg);
         initFailStage_ = kInitParams;
         return sdrplay_api_OutOfRange;
@@ -796,12 +803,12 @@ int Protocol::programSampleRate()
     }
     AdcPll p;
     const double fsHz = dev_.fsFreq.fsHz;
-    const double maxFs = (exp_ & kExpFsOver10) ? kExpMaxFsHz : 10000000.0;
+    const double maxFs = allowHighRate(model_, dev_, ch_, exp_) ? kExpMaxFsHz : 10000000.0;
     if (!(2000000.0 <= fsHz && fsHz <= maxFs)) {
         err(OPENRSP_HERE, fmt("fsHz out of range %.6fHz ", fsHz));
         return sdrplay_api_OutOfRange;
     }
-    if (adcPll(fsHz, dev_.ppm, fs_.D, fs_.V, dev_.fsFreq.reCal, p, (exp_ & kExpFsOver10) != 0) != 0) {
+    if (adcPll(fsHz, dev_.ppm, fs_.D, fs_.V, dev_.fsFreq.reCal, p, allowHighRate(model_, dev_, ch_, exp_)) != 0) {
         errWarning(OPENRSP_HERE, "requested invalid IntVal");
         return sdrplay_api_OutOfRange;
     }
@@ -1028,7 +1035,7 @@ int Protocol::configureAgc()
     if (fs_.spp == 384) lim = -60;
     else if (fs_.spp == 504) lim = raw(ch_.tunerParams.ifType) == 0 ? -48 : -72;
     const int sp = ch_.ctrlParams.agc.setPoint_dBfs;
-    if (sp > 0 || sp < lim) {
+    if (raw(ch_.ctrlParams.agc.enable) != 0 && (sp > 0 || sp < lim)) {
         err(OPENRSP_HERE,
             fmt("Tuner%d: setPoint_dBfs out of range for current sampling freq[%d:0], %d", curTuner_, lim, sp));
         return sdrplay_api_OutOfRange;
@@ -1344,7 +1351,7 @@ int Protocol::update(int tuner, std::uint32_t reason, std::uint32_t ext1)
 
     if (reason & sdrplay_api_Update_Dev_Fs) {
         FsState st;
-        const double maxFs = (exp_ & kExpFsOver10) ? kExpMaxFsHz : 10000000.0;
+        const double maxFs = allowHighRate(model_, dev_, ch_, exp_) ? kExpMaxFsHz : 10000000.0;
         if (!(dev_.fsFreq.fsHz >= 2000000.0 && dev_.fsFreq.fsHz <= maxFs))
             return step("sample-rate state update", sdrplay_api_OutOfRange);
         r = rsp1b::fsState(dev_.fsFreq.fsHz, raw(ch_.tunerParams.ifType) != 0, raw(dev_.mode) == 1, st,

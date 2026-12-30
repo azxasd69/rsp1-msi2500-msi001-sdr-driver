@@ -120,6 +120,8 @@ public:
         // running (not stopping) session retires for another reason (stall,
         // error, timeout, failed resubmit): the stream has stopped on its own.
         std::function<void(int lastStatus)> streamDied;
+        // Windows RSP1 only. Called from the reader, never inside libusb callbacks.
+        std::function<int(bool)> setReceiverRunning;
     };
     // Poll/timeout constants (tests shorten them).
     struct Timing {
@@ -236,7 +238,7 @@ private:
     std::condition_variable ready_;
     void waitForPackets(std::size_t packets, std::uint32_t wake);
     std::atomic<bool> stallPending_{false};
-    std::atomic<bool> retriedStall_{false};
+    std::atomic<int> recoveryReads_{0};
     bool rawBulkIn_ = false; // control thread only
     // kRawTransfers x kTransferBufferBytes, allocated on first streamInit: zero-copy device
     // memory when the backend has it

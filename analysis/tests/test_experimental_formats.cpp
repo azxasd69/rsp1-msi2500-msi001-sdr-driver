@@ -3,6 +3,7 @@
 #undef NDEBUG
 #include "core/device/rsp1b/Rsp1bCalc.h"
 #include "sdrplay_api.h"
+#include "core/device/rsp1a/Rsp1aCalc.h"
 
 #include <cassert>
 #include <cstdio>
@@ -12,6 +13,14 @@ using namespace sdrplay::device::rsp1b;
 
 int main()
 {
+    using sdrplay::device::rsp1a::Model;
+    using sdrplay::device::rsp1a::standard12Msps;
+    static_assert(standard12Msps(Model::Rsp1, 12e6, true, true));
+    static_assert(!standard12Msps(Model::Rsp1A, 12e6, true, true));
+    static_assert(!standard12Msps(Model::Rsp1, 12e6, false, true));
+    static_assert(!standard12Msps(Model::Rsp1, 12e6, true, false));
+    static_assert(!standard12Msps(Model::Rsp1, 11999999, true, true));
+    static_assert(!standard12Msps(Model::Rsp1, 12000001, true, true));
     BandState band{};
     band.band = 0;
     band.rsp1bSub = 4;
@@ -34,6 +43,8 @@ int main()
     valid(3e6, false, false, 1, 252, 1, kPktFmtWord16 | kPktFmtBurst3);
     valid(4e6, false, true, 2, 336, 3, kPktFmtPacked12 | kPktFmtBurst3);
     valid(6e6, false, false, 3, 384, 1, kPktFmtPacked10Exp | kPktFmtBurst3);
+    valid(12e6, false, true, 0, 504, 3,
+          kPktFmtWord16 | kPktFmtSpp504 | kPktFmtIq8 | kPktFmtBurst3);
     valid(12e6, false, false, 4, 504, 1,
           kPktFmtWord16 | kPktFmtSpp504 | kPktFmtIq8 | kPktFmtBurst3);
     valid(12083904, true, false, 5, 504, 1,
@@ -54,6 +65,7 @@ int main()
     invalid(0, false, true, 0);
 
     AdcPll pll{};
+    assert(adcPll(12e6, 0, 4, 7, 0, pll, true) == sdrplay_api_Success);
     assert(adcPll(12083904, 0, 4, 7, 0, pll, true) == sdrplay_api_Success);
     assert(adcPll(15950000, 0, 4, 7, 0, pll, true) == sdrplay_api_OutOfRange);
     assert(adcPll(15950000, 0, 4, 7, 0, pll, false) == sdrplay_api_OutOfRange);

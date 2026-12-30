@@ -13,12 +13,14 @@ namespace stream = sdrplay::service::stream;
 namespace {
 struct Receiver final : platform::UsbDevice {
     int policyResult = 0;
+    bool rejectLarge = false;
     int failAt = -1;
     int submits = 0;
     int pending = 0;
     bool valid = true;
     int clears = 0;
     int clearResult = 0;
+    int altResult = 0;
     std::vector<platform::UsbTransfer *> queued;
     int clearHalt(std::uint8_t ep) override
     {
@@ -45,13 +47,13 @@ struct Receiver final : platform::UsbDevice {
                         std::uint16_t, std::uint32_t) override { return 0; }
     int claimInterface(int) override { return 0; }
     int releaseInterface(int) override { return 0; }
-    int setAltSetting(int, int) override { return 0; }
+    int setAltSetting(int, int) override { valid &= pending == 0; return altResult; }
 
     int setRawBulkIn(int iface, int alt, std::uint8_t endpoint, int length) override
     {
         valid &= pending == 0 && iface == 0 && alt == stream::kBulkAlt && endpoint == stream::kStreamEndpoint;
         policy.push_back(length);
-        return policyResult;
+        return rejectLarge && length > 196608 ? kErrNotSupported : policyResult;
     }
     std::unique_ptr<platform::UsbTransfer> allocTransfer(int n) override
     {
@@ -139,10 +141,12 @@ int main()
     if (transport.streamInit()) return 13;
     dev.drain(platform::kXferStall);
     dev.clearResult = -1;
+    dev.altResult = -4;
     transport.peekPackets(1, 0, spans);
     if (dev.clears != 2 || dev.pending || transport.streamUninit()) return 14;
     if (transport.streamInit()) return 15;
     dev.clearResult = 0;
+    dev.altResult = 0;
     dev.failAt = dev.submits + 3;
     dev.drain(platform::kXferStall);
     transport.readPackets(buf, 1, 0);
@@ -153,6 +157,48 @@ int main()
     if (transport.streamInit()) return 19;
     dev.drain(platform::kXferStall);
     if (transport.streamUninit() || dev.clears != 3 || !dev.valid) return 20;
+    if (transport.streamInit()) return 24;
+    for (int round = 0; round < 3; ++round) {
+        dev.drain(platform::kXferStall);
+        transport.peekPackets(1, 0, spans);
+        if (dev.pending != stream::kRawTransfers || dev.clears != 4 + round) return 25;
+        for (int i = 0; i < stream::kRawTransfers; ++i) {
+            auto *slot = dev.queued.back();
+            std::memset(slot->buffer, 0, size);
+            slot->actualLength = size;
+            dev.complete(platform::kXferCompleted);
+        }
+    }
+    if (transport.streamUninit() || !dev.valid) return 26;
+    if (transport.streamInit()) return 27;
+    dev.clearResult = platform::UsbDevice::kErrNoDevice;
+    dev.drain(platform::kXferStall);
+    transport.peekPackets(1, 0, spans);
+    if (dev.pending != stream::kRawTransfers || !dev.valid || transport.streamUninit()) return 28;
+    Receiver fake;
+    stream::StreamTransport::Hooks hooks;
+    std::vector<int> commands;
+    bool failStart = false;
+    hooks.setReceiverRunning = [&](bool run) {
+        commands.push_back(run ? 1 : 0);
+        fake.valid &= fake.pending == (run ? 24 : 0);
+        return run && failStart ? -1 : 0;
+    };
+    stream::StreamTransport extended(&fake, hooks);
+    extended.setTiming(timing);
+    extended.selectAlt(stream::kBulkAlt);
+    if (extended.streamInit() || fake.pending != 24 || fake.queued.back()->length != 516096) return 30;
+    fake.drain(platform::kXferStall);
+    extended.peekPackets(1,0,spans);
+    if (!fake.valid || commands != std::vector<int>{0,1} || extended.streamUninit()) return 31;
+    fake.rejectLarge = true;
+    if (extended.streamInit() || fake.pending != 64 || fake.queued.back()->length != 196608 || extended.streamUninit()) return 32;
+    fake.rejectLarge = false;
+    failStart = true;
+    if (extended.streamInit()) return 33;
+    fake.drain(platform::kXferStall);
+    extended.peekPackets(1,0,spans);
+    if (!fake.valid || fake.pending || commands.size()!=4 || extended.streamUninit()) return 34;
     std::puts("OK: bulk policy, partial startup, bounded STALL recovery, unplug and shutdown");
     return 0;
 }

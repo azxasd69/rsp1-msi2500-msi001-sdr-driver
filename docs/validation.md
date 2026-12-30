@@ -1,5 +1,34 @@
 # Build and validation report
 
+## v0.2.6 · RSP1 Bulk and 12 MS/s
+
+The standard API now accepts exactly 12,000,000 samples/s on RSP1 with Bulk and zero IF. Use 8 MHz tuner bandwidth, manual gain and an application that passes this rate to Init. The ADC transport sends 504 8-bit complex pairs per 1024-byte packet. API callbacks still use the existing signed 16-bit containers. An application with a hard-coded rate menu may require its own update. ISO, low IF and other models retain their existing limits. The bridge rate does not increase the analog bandwidth. AGC setpoint validation is skipped while AGC is disabled.
+
+### Windows USB measurements
+
+On one Windows x64 Intel Q87 EHCI host, a development build with 64 reads of 192 KiB lost 614,652 samples in 25 gaps at 8 MS/s and stopped early. All 25 discontinuities appeared in incoming USB headers. For 19 gaps with USBPORT trace coverage, two previous completions arrived 14–22 microseconds apart after delayed USB DPC processing. A separate endpoint failure reported USBD_STATUS_BABBLE_DETECTED. These observations do not establish a chipset defect.
+
+At 8 MS/s a 768 KiB trial lost over six million samples in 85 s. The 384 KiB trial lost 21,544 samples in 90 s. A 504 KiB development build completed 100 s without loss and a second build without per-packet tracing completed 180 s without loss. The latter delivered 1,443,306,816 samples with a 25.80 ms p99.9 callback interval. These tests informed the choice of 24 reads of 504 KiB with the same 24 MiB ring. Hardware-specific results may vary. Longer reads increase latency.
+
+### Installed x64 service and matching client
+
+One RSP1, 658 MHz, 8 MHz bandwidth, zero IF, Bulk, manual gain reduction 38 dB and one second of warm-up. The tests used successive sessions. No DVB decoder was running. The reported rates are means of the benchmark's one-second intervals, not calibrated clock measurements.
+
+| Session | MS/s | Seconds | Samples | Gaps | Missing | Early stop |
+|---|---:|---:|---:|---:|---:|---|
+| 1 | 12 | 90.01 | 1,080,348,192 | 2 | 564 | no |
+| 2 | 8 | 30.00 | 240,164,736 | 0 | 0 | no |
+| 3 | 10 | 2.20 | 546,336 | 0 | 0 | yes |
+| 4 | 12 | 60.00 | 720,054,720 | 0 | 0 | no |
+| 5 | 10 | 25.00 | 250,401,312 | 0 | 0 | no |
+| 6 | 8 | 25.01 | 199,881,024 | 0 | 0 | no |
+
+The two 12 MS/s runs averaged 12,001,826 and 12,002,178 samples per one-second interval. The second client sampled one pair in 32 and checked I/Q variation. Both channels had nonzero energy. No RF accuracy or sensitivity claim follows from this check.
+
+The watchdog released the device during session 3. The client timed out during Uninit. The missing count excludes the unobserved tail. An earlier development build also had an 8 MS/s start with no data during compilation and required a service restart. Background activity included API discovery attempts while the receiver was busy. The cause of these startup failures remains unresolved. A power overload change event occurred at shutdown in completed runs.
+
+Both x64 and x86 passed offline C++ tests and checks for PE architecture, API exports, runtime imports and firmware manifests. Tests cover rate gating, the 12 MS/s auto format and PLL calculation, larger RAW_IO reads, policy fallback, simulated halt recovery and failure during re-arm. The service was replaced on the x64 host. Setup and rollback were not exercised for this version. No physical x86, live rate change within a session, forced bus fault, long-duration or DVB decoding test was performed.
+
 ## v0.2.5 Windows Bulk streaming
 
 The x64 and x86 builds passed PE, 24-export API, static runtime and firmware manifest checks. Both architectures passed the offline driver tests, including the mock Bulk lifecycle test. It checks queue depth, fallback, complete reads, partial startup, bounded STALL recovery, unplug and shutdown. Firmware images are unchanged. The installers and rollback were not run on this host. Physical USB testing used the x64 service in console mode and its matching DLL.

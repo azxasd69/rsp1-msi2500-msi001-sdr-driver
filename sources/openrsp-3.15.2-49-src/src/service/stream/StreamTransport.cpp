@@ -183,7 +183,7 @@ int StreamTransport::streamInit()
     geo_ = geometryForAlt(alt_);
     ring_.reset();
     stallPending_.store(false);
-    retriedStall_.store(false);
+    recoveryReads_.store(0);
     retired_.store(0);
     stopping_.store(false);
     removed_.store(false);
@@ -199,10 +199,23 @@ int StreamTransport::streamInit()
     // transfer boundary even with all eight slots submitted. Configure the
     // endpoint once, before the first submit, never in the callback.
     if (geo_.bulk) {
-        const int rc = dev_->setRawBulkIn(0, alt_, kStreamEndpoint, geo_.transferLength);
+        // EHCI can retire two reads together after a delayed USBPORT DPC.
+        // 504 KiB covers 21.17 ms at 8 MS/s (336 samples/packet) and
+        // stays below the observed split near 510 KiB. Reuse the same pool.
+        constexpr int extendedBytes = 504 * 1024;
+        constexpr int extendedSlots = kNumTransfers * 3;
+        constexpr bool fits = std::size_t(extendedSlots) * extendedBytes <=
+                              std::size_t(kRawTransfers) * kTransferBufferBytes;
+        int rc = UsbDevice::kErrNotSupported;
+        if (fits && hooks_.setReceiverRunning) {
+            rc = dev_->setRawBulkIn(0, alt_, kStreamEndpoint, extendedBytes);
+            if (rc == 0) geo_.transferLength = extendedBytes;
+            else log("stream start", "Extended RAW_IO unavailable (%d), retrying standard geometry", rc);
+        }
+        if (rc != 0) rc = dev_->setRawBulkIn(0, alt_, kStreamEndpoint, geo_.transferLength);
         if (rc == 0) {
             rawBulkIn_ = true;
-            sessionTransfers_ = kRawTransfers;
+            sessionTransfers_ = geo_.transferLength == extendedBytes ? extendedSlots : kRawTransfers;
             log("stream start", "WinUSB RAW_IO enabled, bulk IN length=%d", geo_.transferLength);
         } else if (rc != UsbDevice::kErrNotSupported) {
             log("stream start", "WinUSB RAW_IO unavailable (%d), using ordinary bulk reads", rc);
@@ -235,7 +248,7 @@ int StreamTransport::streamInit()
         x.type = geo_.bulk ? UsbTransferType::Bulk : UsbTransferType::Isochronous;
         x.endpoint = kStreamEndpoint;
         x.timeoutMs = geo_.timeoutMs;
-        x.buffer = buffers_ + static_cast<std::size_t>(i) * kTransferBufferBytes;
+        x.buffer = buffers_ + static_cast<std::size_t>(i) * static_cast<std::size_t>(geo_.transferLength);
         x.length = geo_.transferLength;
         x.isoPacketLength = geo_.isoPacketLength;
         x.callback = &StreamTransport::onComplete;
@@ -446,7 +459,7 @@ void StreamTransport::handleCompletion(Slot &s)
         return;
     case platform::kXferOverflow:
         log("USB transfer callback", "Warning: USB transfer callback: transfer overflow %p %d %d %d",
-            static_cast<void *>(&x), retired_.load(), static_cast<int>(kTransferBufferBytes), x.actualLength);
+            static_cast<void *>(&x), retired_.load(), geo_.transferLength, x.actualLength);
         if (!bulk) {
             retire(s, st, false);
             return;
@@ -458,7 +471,7 @@ void StreamTransport::handleCompletion(Slot &s)
     case platform::kXferCompleted:
         break;
     case platform::kXferStall:
-        if (bulk && !stopping && !retriedStall_.load()) {
+        if (bulk && !stopping && recoveryReads_.load() == 0) {
             stallPending_.store(true, std::memory_order_release);
             log("USB transfer callback", "Bulk IN stalled; waiting for outstanding reads to drain");
         }
@@ -510,15 +523,18 @@ void StreamTransport::handleCompletion(Slot &s)
         return;
     }
 
-    // Bulk: only whole transfers (kTransferBufferBytes) are used.
-    if (x.actualLength == static_cast<int>(kTransferBufferBytes)) {
+    // Only complete reads use the negotiated Bulk geometry.
+    const auto bytes = static_cast<std::size_t>(geo_.transferLength);
+    if (x.actualLength == geo_.transferLength) {
+        // Only full reads after recovery count toward a new retry budget.
+        if (!stallPending_.load() && recoveryReads_.load() > 0) --recoveryReads_;
         std::size_t off = 0;
         if (realign_.exchange(false, std::memory_order_relaxed)) {
-            off = bulkAlignmentOffset(x.buffer, kTransferBufferBytes);
+            off = bulkAlignmentOffset(x.buffer, bytes);
             stRealign_.fetch_add(1, std::memory_order_relaxed);
             log("USB transfer callback", "bufOffset=%d", static_cast<int>(off));
         }
-        queue(x.buffer + off, kTransferBufferBytes - off);
+        queue(x.buffer + off, bytes - off);
     }
     if (stopping) retire(s, st, false);
     else resubmitOrRetire(st);
@@ -533,26 +549,53 @@ void StreamTransport::recoverBulkStall()
     if (!streaming_.load() || stopping_.load() || cancelling_.load() || noDeviceSeen_.load() ||
         inFlight_.load() != 0 || !stallPending_.exchange(false)) return;
 
-    retriedStall_.store(true); // at most one recovery per session
-    const int rc = dev_->clearHalt(kStreamEndpoint);
+    recoveryReads_.store(sessionTransfers_); // require one healthy queue before rearming
+    int rc = dev_->clearHalt(kStreamEndpoint);
+    // WinUSB reports a failed ResetPipe as NO_DEVICE even for a transaction
+    // error. Check the interface itself before treating the handle as lost.
+    if (rc != 0 && rawBulkIn_ && !noDeviceSeen_.load()) {
+        if (hooks_.log) hooks_.log(3, "USB read", "ResetPipe failed " + std::to_string(rc) +
+                                   "; reselecting Bulk interface");
+        restoreBulkPolicy();
+        rc = dev_->setAltSetting(0, alt_);
+        if (rc == 0) {
+            rc = dev_->setRawBulkIn(0, alt_, kStreamEndpoint, geo_.transferLength);
+            rawBulkIn_ = rc == 0;
+        }
+    }
+    // A successful pipe reset alone can leave EP1 silent. Re-arm the
+    // receiver only after the last outstanding transfer has been retired.
+    const bool restart = rawBulkIn_ && hooks_.setReceiverRunning;
+    if (rc == 0 && restart) {
+        rc = hooks_.setReceiverRunning(false);
+        if (rc == 0) sleepMs(2); // STOP is latched on the next INT0
+    }
     if (rc == 0) {
         retired_.store(0);
         realign_.store(true);
         // Keep the unread tail: gaps across recovery must remain observable.
         for (int i = 0; i < sessionTransfers_; ++i) {
             auto &slot = slots_[static_cast<std::size_t>(i)];
-            if (submitFirst(slot) != 0) {
+            rc = submitFirst(slot);
+            if (rc != 0) {
                 stopping_.store(true);
                 cancelAndWait(timing_.cancelWaitMs);
                 break;
             }
         }
+        if (!stopping_.load() && restart) {
+            rc = hooks_.setReceiverRunning(true);
+            if (rc != 0) {
+                stopping_.store(true);
+                cancelAndWait(timing_.cancelWaitMs);
+            }
+        }
         if (!stopping_.load()) {
-            log("USB read", "Bulk IN queue restarted after STALL");
+            if (hooks_.log) hooks_.log(4, "USB read", "Bulk IN queue restarted after STALL");
             return;
         }
     }
-    log("USB read", "Bulk IN recovery failed (clear_halt=%d)", rc);
+    if (hooks_.log) hooks_.log(3, "USB read", "Bulk IN recovery failed " + std::to_string(rc));
     if (!hookFired_.exchange(true) && hooks_.streamDied) hooks_.streamDied(platform::kXferStall);
 }
 
@@ -561,8 +604,8 @@ int StreamTransport::waitFor(std::size_t n)
     if (!dev_ || n == 0) return kReadFailed;
     // Up to readPolls sleeps; the removal flag is checked between them.
     for (unsigned sleeps = 1;; ++sleeps) {
-        if (ring_.available() >= n) return kReadOk;
         recoverBulkStall();
+        if (ring_.available() >= n) return kReadOk;
         sleepMs(timing_.readPollMs);
         if (sleeps >= timing_.readPolls) break;
         if (removed_.exchange(false, std::memory_order_acq_rel)) return kReadDeviceRemoved;
@@ -607,13 +650,13 @@ int StreamTransport::peekPackets(std::size_t maxPackets, std::uint32_t timeoutMs
     std::chrono::steady_clock::time_point t0{};
     bool waited = false;
     for (;;) {
+        recoverBulkStall();
         const std::size_t have = ring_.available() / kPacketBytes;
         // A whole block is wanted: wait for maxPackets whole packets, as the copy reader
         // waited for its chunk. Only on timeout return what is available (partial block).
         if (have >= maxPackets) return ring_.peek(maxPackets * kPacketBytes, spans) ? static_cast<int>(maxPackets) : -1;
         if (removed_.load(std::memory_order_acquire) || (noDeviceSeen_.load() && inFlight_.load() == 0)) return -1;
         if (wake_.load(std::memory_order_acquire) != w) return 0;
-        recoverBulkStall();
         if (stopping_.load(std::memory_order_acquire)) return 0;
         if (!waited) {
             t0 = std::chrono::steady_clock::now();
@@ -634,6 +677,7 @@ int StreamTransport::readPackets(std::uint8_t *dst, std::size_t maxPackets, std:
     std::chrono::steady_clock::time_point t0{};
     bool waited = false;
     for (;;) {
+        recoverBulkStall();
         const std::size_t have = ring_.available() / kPacketBytes;
         if (have > 0) {
             const std::size_t n = have < maxPackets ? have : maxPackets;
@@ -642,7 +686,6 @@ int StreamTransport::readPackets(std::uint8_t *dst, std::size_t maxPackets, std:
         }
         if (removed_.load(std::memory_order_acquire) || (noDeviceSeen_.load() && inFlight_.load() == 0)) return -1;
         if (wake_.load(std::memory_order_acquire) != w) return 0;
-        recoverBulkStall();
         // A reader that arrives after stop() woke the others must not wait out
         // its timeout for a stream that is going away.
         if (stopping_.load(std::memory_order_acquire)) return 0;

@@ -6,7 +6,7 @@
 <p align="center"><strong>Open-source Windows driver, firmware and control panel for MSi2500 + MSi001 SDR receivers</strong></p>
 
 <p align="center">
-  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.5"><img src="https://img.shields.io/badge/release-v0.2.5-2563eb" alt="v0.2.5 release"></a>
+  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.6"><img src="https://img.shields.io/badge/release-v0.2.6-2563eb" alt="v0.2.6 release"></a>
   <a href="docs/validation.md"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078d4" alt="Windows x64 and x86"></a>
   <a href="https://openrsp.dev/"><img src="https://img.shields.io/badge/OpenRSP-3.15.2--49-2563eb" alt="Based on OpenRSP 3.15.2-49"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-2ea44f" alt="GPL-3.0-or-later"></a>
@@ -16,14 +16,14 @@
 
 RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for Windows. The primary target is an RSP1-compatible receiver with an MSi2500 USB bridge and MSi001 tuner (USB VID:PID `1DF7:2500`). The service streams I/Q to SDRplay API 3.15 clients. The panel can monitor reception while another application owns the receiver.
 
-**Windows release v0.2.5** · The final x64 build completed one 180-second RSP1 test at 658 MHz and 8 MS/s without sample loss. An earlier build stalled. See [validation](docs/validation.md) and keep [v0.2.4](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) available for rollback.
+**Windows release v0.2.6** adds a standard 12 MS/s setting on RSP1 with Bulk and zero IF. Use 8 MHz bandwidth and disable AGC for the tested configuration. The bridge uses 8-bit I/Q at 12 MS/s. The analog bandwidth stays at 8 MHz. One of two 12 MS/s tests had gaps, and one 10 MS/s session stopped early. See [measurements and limitations](docs/validation.md).
 
 | Operating system | Setup installer | Manual package |
 | --- | --- | --- |
-| Windows 10/11, 64-bit (Intel/AMD) | [Download x64 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-windows-x64-setup.exe) | [x64 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-windows-x64.zip) |
-| Windows 10, 32-bit | [Download x86 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-windows-x86-setup.exe) | [x86 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-windows-x86.zip) |
+| Windows 10/11, 64-bit (Intel/AMD) | [Download x64 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.6/rsp1-msi2500-msi001-sdr-driver-v0.2.6-windows-x64-setup.exe) | [x64 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.6/rsp1-msi2500-msi001-sdr-driver-v0.2.6-windows-x64.zip) |
+| Windows 10, 32-bit | [Download x86 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.6/rsp1-msi2500-msi001-sdr-driver-v0.2.6-windows-x86-setup.exe) | [x86 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.6/rsp1-msi2500-msi001-sdr-driver-v0.2.6-windows-x86.zip) |
 
-[Release notes and all files](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.5) · [SHA-256 checksums](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/SHA256SUMS.txt) · [Corresponding source](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-corresponding-source.zip)
+[Release notes and all files](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.6) · [SHA-256 checksums](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.6/SHA256SUMS.txt) · [Corresponding source](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.6/rsp1-msi2500-msi001-sdr-driver-v0.2.6-corresponding-source.zip)
 
 Both packages include the service, API libraries, firmware and native RSP Service Panel. The x64 package also includes the 32-bit client API for x86 SDR applications.
 
@@ -139,7 +139,7 @@ To change an experimental profile, select the receiver through the regular API a
 
 ### What has been tested
 
-**v0.2.5 Windows Bulk streaming** uses WinUSB RAW_IO when supported, queues up to 64 reads by default and signals the DSP reader when data arrives. See [measurements and limitations](docs/validation.md).
+**v0.2.6 Windows Bulk streaming** tries 24 reads of 504 KiB on RSP1. This gives the controller more time to service each read and increases delivery latency. The previous 192 KiB policy remains available as an automatic fallback during setup. See [validation](docs/validation.md).
 
 The maintainer confirmed operation with a physical receiver for v0.2.3. On both x64 and x86, all 54 Rust tests and six offline C++ suites passed. Both panel builds detected an RSP1 through the installed service. The [RSP1B lease error](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions/1) still needs confirmation on the affected receiver.
 
@@ -182,7 +182,7 @@ The MSi2500 runs an 8051 program that handles USB control requests, programs the
 
 ### Changes to the OpenRSP firmware
 
-These changes describe the fork relative to upstream OpenRSP. Versions v0.2.2 through v0.2.5 use the same 8051 source and build settings. The Windows service computes the new overload measurements.
+These changes describe the fork relative to upstream OpenRSP. Versions v0.2.2 through v0.2.6 use the same 8051 source and build settings. The Windows service computes the new overload measurements.
 
 | Area | What changed | Effect |
 | --- | --- | --- |
@@ -197,7 +197,7 @@ These changes describe the fork relative to upstream OpenRSP. Versions v0.2.2 th
 
 The Windows requests in the service table travel over the named pipe. The codes below are USB vendor requests between the service and the bridge. For example, the service uses `GET_STATS` to populate firmware counters in `GET_DEVICE_SNAPSHOT`. Reading the snapshot during reception uses the cached values.
 
-**The v0.2.5 installers ship `DIAG=1`.** Read `GET_INFO` and check the feature bits before using an optional command. Look for signature `0xD1` and protocol version `1`. The USB version descriptor is shared across builds.
+**The v0.2.6 installers ship `DIAG=1`.** Read `GET_INFO` and check the feature bits before using an optional command. Look for signature `0xD1` and protocol version `1`. The USB version descriptor is shared across builds.
 
 | Build | USB request | Result |
 | --- | --- | --- |

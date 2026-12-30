@@ -17,6 +17,7 @@
 #include "service/ServiceDevice.h"
 
 #include "core/api/LastError.h"
+#include "core/device/rsp1a/Rsp1aProtocol.h"
 #include "core/device/DefaultParams.h"
 #include "core/ipc/DataRing.h"
 #include "platform/Clock.h"
@@ -130,6 +131,14 @@ void ServiceDevice::finishSetup(sdrplay_api_TunerSelectT tuner)
         hooks.log = [this](int level, const char *func, const std::string &msg) {
             log_.log(static_cast<Level>(level), func, "%s", msg.c_str());
         };
+#if defined(_WIN32)
+        if (p_.hwVer == device::kHwRsp1) {
+            hooks.setReceiverRunning = [usb = p_.usb](bool run) {
+                const auto request = run ? device::rsp1a::kReqStart : device::rsp1a::kReqStop;
+                return usb->controlTransfer(0x40, request, 0, 0, nullptr, 0, 250);
+            };
+        }
+#endif
         hooks.streamDied = [this](int status) {
             diagSnapshot_.store(true, std::memory_order_release);
             log_.log(Level::Verbose, __func__, "stream died status=%d; firmware diag snapshot scheduled", status);

@@ -52,6 +52,13 @@ enum class Model : std::uint8_t {
     Rsp1A = 255, // PID 0x3000: MCP23017-style expander (FE12 = GPIOA, FE13 = GPIOB)
 };
 
+// The extra standard rate is discrete. Other models, ISO and low IF
+// retain the previous limits unless the experimental profile is enabled.
+constexpr bool standard12Msps(Model model, double hz, bool bulk, bool zeroIf)
+{
+    return model == Model::Rsp1 && hz == 12000000.0 && bulk && zeroIf;
+}
+
 inline Model modelOf(std::uint8_t hwVer) { return hwVer == 1 ? Model::Rsp1 : Model::Rsp1A; }
 
 // ---------------------------------------------------------------- band program
