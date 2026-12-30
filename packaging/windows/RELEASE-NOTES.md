@@ -1,6 +1,8 @@
 # RSP1 SDR Driver v0.2.5 for Windows
 
-**Hardware test warning.** The first 64-read development run on an RSP1 via an Intel EHCI hub stopped delivering samples after about 7.7 seconds at 658 MHz and 8 MS/s. An earlier 32-read build lost 748 samples in 180 seconds. Keep [v0.2.4](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) available for rollback.
+**Final x64 hardware test.** On one RSP1 at 658 MHz and 8 MS/s, the packaged service and client delivered 1,441,624,128 samples in 180 seconds with zero missing samples, gaps, overlaps or resets. The 99.9th percentile callback interval was 8.02 ms (v0.2.4 baseline 22.18 ms). The longest interval was 42.84 ms. A concurrent 152-second transport observation confirmed 64 outstanding reads with no dropped bytes, overflows or STALLs. This was a standalone API test on an Intel EHCI controller. It does not establish DVB decoding performance or long-term lossless operation.
+
+**Earlier hardware tests.** The first 64-read development run on an RSP1 via an Intel EHCI hub stopped delivering samples after about 7.7 seconds at 658 MHz and 8 MS/s. An earlier 32-read build lost 748 samples in 180 seconds. Keep [v0.2.4](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) available for rollback.
 
 ## USB streaming improvements
 

@@ -16,7 +16,7 @@
 
 RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for Windows. The primary target is an RSP1-compatible receiver with an MSi2500 USB bridge and MSi001 tuner (USB VID:PID `1DF7:2500`). The service streams I/Q to SDRplay API 3.15 clients. The panel can monitor reception while another application owns the receiver.
 
-**Windows test release v0.2.5** · A 64-read hardware test stalled on one USB controller. See [validation](docs/validation.md) and keep [v0.2.4](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) available for rollback.
+**Windows release v0.2.5** · The final x64 build completed one 180-second RSP1 test at 658 MHz and 8 MS/s without sample loss. An earlier build stalled. See [validation](docs/validation.md) and keep [v0.2.4](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) available for rollback.
 
 | Operating system | Setup installer | Manual package |
 | --- | --- | --- |
