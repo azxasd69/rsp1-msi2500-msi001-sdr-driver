@@ -6,7 +6,7 @@
 <p align="center"><strong>Open-source Windows driver, firmware and control panel for MSi2500 + MSi001 SDR receivers</strong></p>
 
 <p align="center">
-  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4"><img src="https://img.shields.io/badge/release-v0.2.4-2563eb" alt="v0.2.4 release"></a>
+  <a href="https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.5"><img src="https://img.shields.io/badge/release-v0.2.5-2563eb" alt="v0.2.5 release"></a>
   <a href="docs/validation.md"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078d4" alt="Windows x64 and x86"></a>
   <a href="https://openrsp.dev/"><img src="https://img.shields.io/badge/OpenRSP-3.15.2--49-2563eb" alt="Based on OpenRSP 3.15.2-49"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-2ea44f" alt="GPL-3.0-or-later"></a>
@@ -16,14 +16,14 @@
 
 RSP1 SDR Driver is an independent fork of [OpenRSP](https://openrsp.dev/) for Windows. The primary target is an RSP1-compatible receiver with an MSi2500 USB bridge and MSi001 tuner (USB VID:PID `1DF7:2500`). The service streams I/Q to SDRplay API 3.15 clients. The panel can monitor reception while another application owns the receiver.
 
-**Windows release v0.2.4** · Choose the package that matches your Windows architecture.
+**Windows test release v0.2.5** · A 64-read hardware test stalled on one USB controller. See [validation](docs/validation.md) and keep [v0.2.4](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) available for rollback.
 
 | Operating system | Setup installer | Manual package |
 | --- | --- | --- |
-| Windows 10/11, 64-bit (Intel/AMD) | [Download x64 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-windows-x64-setup.exe) | [x64 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-windows-x64.zip) |
-| Windows 10, 32-bit | [Download x86 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-windows-x86-setup.exe) | [x86 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-windows-x86.zip) |
+| Windows 10/11, 64-bit (Intel/AMD) | [Download x64 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-windows-x64-setup.exe) | [x64 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-windows-x64.zip) |
+| Windows 10, 32-bit | [Download x86 EXE](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-windows-x86-setup.exe) | [x86 ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-windows-x86.zip) |
 
-[Release notes and all files](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) · [SHA-256 checksums](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/SHA256SUMS.txt) · [Corresponding source](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.4/rsp1-msi2500-msi001-sdr-driver-v0.2.4-corresponding-source.zip)
+[Release notes and all files](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.5) · [SHA-256 checksums](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/SHA256SUMS.txt) · [Corresponding source](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/download/v0.2.5/rsp1-msi2500-msi001-sdr-driver-v0.2.5-corresponding-source.zip)
 
 Both packages include the service, API libraries, firmware and native RSP Service Panel. The x64 package also includes the 32-bit client API for x86 SDR applications.
 
@@ -60,7 +60,7 @@ If **Device** shows no free receivers during reception, check **Monitoring → R
 
 ### Troubleshooting
 
-**Custom SDRplay API installation in v0.2.4.** The panel now reads `Install_Dir` at `HKLM\SOFTWARE\SDRplay\Service\API` before guessing a DLL path from the service. It checks both registry views and appends `x64\sdrplay_api.dll` or `x86\sdrplay_api.dll` according to the panel architecture. A versioned install directory such as `F:\Radio Tools\SDRplay\APIs\v3.15` is already the API root. The Service page shows the file that loaded successfully. See [DLL troubleshooting](docs/development.md#custom-api-installations) for error 126 and elevated sessions.
+**Custom SDRplay API installation since v0.2.4.** The panel now reads `Install_Dir` at `HKLM\SOFTWARE\SDRplay\Service\API` before guessing a DLL path from the service. It checks both registry views and appends `x64\sdrplay_api.dll` or `x86\sdrplay_api.dll` according to the panel architecture. A versioned install directory such as `F:\Radio Tools\SDRplay\APIs\v3.15` is already the API root. The Service page shows the file that loaded successfully. See [DLL troubleshooting](docs/development.md#custom-api-installations) for error 126 and elevated sessions.
 
 **Hardware commands unavailable?** Wait for the receiver to become idle. Run the panel as administrator, refresh the slots, select the receiver and choose **Acquire lease**. A lease belongs to the connection that acquired it. If acquisition fails, the service log distinguishes a failure to open the USB device from a failure to prepare the hardware.
 
@@ -139,7 +139,7 @@ To change an experimental profile, select the receiver through the regular API a
 
 ### What has been tested
 
-**v0.2.4:** Both Windows builds passed 57 Rust tests and six offline C++ suites each. Both panels loaded the API from a custom versioned directory in isolation. [Test the panel from the ZIP](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/issues/3) to check your existing installation.
+**v0.2.5 Windows Bulk streaming** uses WinUSB RAW_IO when supported, queues up to 64 reads by default and signals the DSP reader when data arrives. See [measurements and limitations](docs/validation.md).
 
 The maintainer confirmed operation with a physical receiver for v0.2.3. On both x64 and x86, all 54 Rust tests and six offline C++ suites passed. Both panel builds detected an RSP1 through the installed service. The [RSP1B lease error](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/discussions/1) still needs confirmation on the affected receiver.
 
@@ -182,7 +182,7 @@ The MSi2500 runs an 8051 program that handles USB control requests, programs the
 
 ### Changes to the OpenRSP firmware
 
-These changes describe the fork relative to upstream OpenRSP. Versions v0.2.2 through v0.2.4 use the same 8051 source and build settings. The Windows service computes the new overload measurements.
+These changes describe the fork relative to upstream OpenRSP. Versions v0.2.2 through v0.2.5 use the same 8051 source and build settings. The Windows service computes the new overload measurements.
 
 | Area | What changed | Effect |
 | --- | --- | --- |
@@ -197,7 +197,7 @@ These changes describe the fork relative to upstream OpenRSP. Versions v0.2.2 th
 
 The Windows requests in the service table travel over the named pipe. The codes below are USB vendor requests between the service and the bridge. For example, the service uses `GET_STATS` to populate firmware counters in `GET_DEVICE_SNAPSHOT`. Reading the snapshot during reception uses the cached values.
 
-**The v0.2.4 installers ship `DIAG=1`.** Read `GET_INFO` and check the feature bits before using an optional command. Look for signature `0xD1` and protocol version `1`. The USB version descriptor is shared across builds.
+**The v0.2.5 installers ship `DIAG=1`.** Read `GET_INFO` and check the feature bits before using an optional command. Look for signature `0xD1` and protocol version `1`. The USB version descriptor is shared across builds.
 
 | Build | USB request | Result |
 | --- | --- | --- |

@@ -101,6 +101,20 @@ public:
     int releaseInterface(int iface) override { return libusb_release_interface(h_, iface); }
     int setAltSetting(int iface, int alt) override { return libusb_set_interface_alt_setting(h_, iface, alt); }
     int clearHalt(std::uint8_t endpoint) override { return libusb_clear_halt(h_, endpoint); }
+#if defined(_WIN32) && defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x0100010C
+    int setRawBulkIn(int iface, int alt, std::uint8_t endpoint, int length) override
+    {
+        if (length == 0) return libusb_endpoint_set_raw_io(h_, endpoint, 0);
+        // WinUSB skips its software queue in RAW_IO mode, but no longer
+        // splits oversized reads or handles partial-packet requests for us.
+        if (libusb_endpoint_supports_raw_io(h_, endpoint) != 1) return kErrNotSupported;
+        const int limit = libusb_get_max_raw_io_transfer_size(h_, endpoint);
+        if (limit < length) return kErrNotSupported;
+        const int packet = libusb_get_max_alt_packet_size(libusb_get_device(h_), iface, alt, endpoint);
+        if (packet <= 0 || length % packet != 0) return kErrNotSupported;
+        return libusb_endpoint_set_raw_io(h_, endpoint, 1);
+    }
+#endif
     int getStringDescriptorAscii(std::uint8_t index, char *buf, int len) override
     {
         return libusb_get_string_descriptor_ascii(h_, index, reinterpret_cast<unsigned char *>(buf), len);

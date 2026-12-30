@@ -34,6 +34,13 @@ if ($ServiceBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'Build failed: test_overload_stream' }
     & $streamTest
     if ($LASTEXITCODE -ne 0) { throw "Stream test failed: $LASTEXITCODE" }
+    $policyTest = Join-Path $out 'test_bulk_policy.exe'
+    & $compiler -std=c++20 -O2 -Wall -Wextra -Wpedantic -static "-I$src" "-isystem$inc" `
+        (Join-Path $repo 'analysis/tests/test_bulk_policy.cpp') `
+        (Join-Path $lib 'libsdrplay_core.a') (Join-Path $lib 'libsdrplay_platform.a') -ladvapi32 -o $policyTest
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed: test_bulk_policy' }
+    & $policyTest
+    if ($LASTEXITCODE -ne 0) { throw "Bulk policy test failed: $LASTEXITCODE" }
     $exe = Join-Path $out 'test_diag_ipc.exe'
     & $compiler -std=c++20 -O2 -Wall -Wextra -Wpedantic "-I$src" "-isystem$inc" `
         (Join-Path $repo 'analysis/tests/test_diag_ipc.cpp') `

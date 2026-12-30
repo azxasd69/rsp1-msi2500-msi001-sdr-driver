@@ -106,6 +106,9 @@ public:
     virtual int claimInterface(int iface) = 0;
     virtual int releaseInterface(int iface) = 0;
     virtual int setAltSetting(int iface, int alt) = 0;
+    // Optional queued bulk-IN policy. Zero length restores the normal pipe.
+    // The caller must drain outstanding requests before changing the policy.
+    virtual int setRawBulkIn(int, int, std::uint8_t, int) { return kErrNotSupported; }
     // libusb_clear_halt: clears a halted endpoint on the device and resets the host's data toggle
     // for it. The default sends only the request (CLEAR_FEATURE(ENDPOINT_HALT)), for fakes.
     virtual int clearHalt(std::uint8_t endpoint)

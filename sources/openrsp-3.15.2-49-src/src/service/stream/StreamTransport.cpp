@@ -86,7 +86,7 @@ std::size_t bulkAlignmentOffset(const std::uint8_t *b, std::size_t len)
 
 StreamTransport::StreamTransport(UsbDevice *dev, Hooks hooks) : dev_(dev), hooks_(std::move(hooks))
 {
-    for (int i = 0; i < kNumTransfers; ++i) {
+    for (int i = 0; i < kRawTransfers; ++i) {
         slots_[static_cast<std::size_t>(i)].owner = this;
         slots_[static_cast<std::size_t>(i)].index = i;
     }
@@ -108,7 +108,8 @@ StreamTransport::~StreamTransport()
                 if (s.inFlight.load()) (void)s.xfer.release();
         }
     }
-    if (buffers_ && devMemBuffers_ && dev_) dev_->freeStreamMemory(buffers_, std::size_t(kNumTransfers) * kTransferBufferBytes);
+    restoreBulkPolicy();
+    if (buffers_ && devMemBuffers_ && dev_) dev_->freeStreamMemory(buffers_, std::size_t(kRawTransfers) * kTransferBufferBytes);
 }
 
 void StreamTransport::log(const char *func, const char *fmt, ...)
@@ -159,6 +160,7 @@ int StreamTransport::submitFirst(Slot &s)
 
 int StreamTransport::streamInit()
 {
+    std::lock_guard<std::mutex> lock(lifecycle_);
     if (!dev_) return 1;
     if (inFlight_.load() > 0) {
         // Only after a stream-uninit timeout. The slots cannot be reused while
@@ -168,16 +170,20 @@ int StreamTransport::streamInit()
             return 1;
         }
     }
+    // A previous cancellation may have completed after streamUninit timed out.
+    restoreBulkPolicy();
     if (!buffers_) {
-        buffers_ = dev_->allocStreamMemory(std::size_t(kNumTransfers) * kTransferBufferBytes);
+        buffers_ = dev_->allocStreamMemory(std::size_t(kRawTransfers) * kTransferBufferBytes);
         devMemBuffers_ = buffers_ != nullptr;
         if (!buffers_) {
-            heapBuffers_.reset(new std::uint8_t[kNumTransfers * kTransferBufferBytes]);
+            heapBuffers_.reset(new std::uint8_t[kRawTransfers * kTransferBufferBytes]);
             buffers_ = heapBuffers_.get();
         }
     }
     geo_ = geometryForAlt(alt_);
     ring_.reset();
+    stallPending_.store(false);
+    retriedStall_.store(false);
     retired_.store(0);
     stopping_.store(false);
     removed_.store(false);
@@ -189,12 +195,25 @@ int StreamTransport::streamInit()
     // submitting (set under the mutex the callback takes).
     realign_.store(true);
     sessionTransfers_ = kNumTransfers;
+    // In ordinary WinUSB bulk mode the next read can be delayed at every
+    // transfer boundary even with all eight slots submitted. Configure the
+    // endpoint once, before the first submit, never in the callback.
+    if (geo_.bulk) {
+        const int rc = dev_->setRawBulkIn(0, alt_, kStreamEndpoint, geo_.transferLength);
+        if (rc == 0) {
+            rawBulkIn_ = true;
+            sessionTransfers_ = kRawTransfers;
+            log("stream start", "WinUSB RAW_IO enabled, bulk IN length=%d", geo_.transferLength);
+        } else if (rc != UsbDevice::kErrNotSupported) {
+            log("stream start", "WinUSB RAW_IO unavailable (%d), using ordinary bulk reads", rc);
+        }
+    }
     sessionBulk_.store(geo_.bulk);
     const int nIso = geo_.bulk ? 0 : geo_.isoPackets;
     // Allocate every transfer before submitting the first one. libusb_alloc_transfer has no USB
     // effect, so the wire sequence is unchanged; it lets backends that stream through a fixed set
     // of slots (the iPadOS dext) see the whole set at the first submit.
-    for (int i = 0; i < kNumTransfers; ++i) {
+    for (int i = 0; i < sessionTransfers_; ++i) {
         Slot &s = slots_[static_cast<std::size_t>(i)];
         if (!s.xfer || s.xfer->numIsoPackets() != nIso) {
             s.xfer.reset();
@@ -202,13 +221,14 @@ int StreamTransport::streamInit()
         }
         if (!s.xfer) {
             log("stream start", "Error: libusb_alloc_transfer() returned NULL");
+            restoreBulkPolicy();
             sessionTransfers_ = 0;
             stopping_.store(true);
             cancelAndWait(timing_.cancelWaitMs);
             return 1;
         }
     }
-    for (int i = 0; i < kNumTransfers; ++i) {
+    for (int i = 0; i < sessionTransfers_; ++i) {
         Slot &s = slots_[static_cast<std::size_t>(i)];
         s.drained.store(false);
         UsbTransfer &x = *s.xfer;
@@ -228,6 +248,7 @@ int StreamTransport::streamInit()
             sessionTransfers_ = i;
             stopping_.store(true);
             cancelAndWait(timing_.cancelWaitMs);
+            restoreBulkPolicy();
             return 1;
         }
     }
@@ -257,8 +278,17 @@ bool StreamTransport::waitAllRetired()
     return false;
 }
 
+void StreamTransport::restoreBulkPolicy()
+{
+    if (!rawBulkIn_ || inFlight_.load() != 0) return;
+    const int rc = dev_->setRawBulkIn(0, kBulkAlt, kStreamEndpoint, 0);
+    if (rc != 0) log("stream stop", "Cannot restore WinUSB bulk pipe policy (%d)", rc);
+    rawBulkIn_ = false;
+}
+
 int StreamTransport::streamUninit()
 {
+    std::lock_guard<std::mutex> lock(lifecycle_);
     if (!dev_) return 1;
     if (streaming_.load()) {
         stopping_.store(true, std::memory_order_release);
@@ -271,6 +301,7 @@ int StreamTransport::streamUninit()
         }
     }
     streaming_.store(false, std::memory_order_release);
+    restoreBulkPolicy();
     return 0;
 }
 
@@ -297,6 +328,11 @@ void StreamTransport::queue(const std::uint8_t *p, std::size_t n)
 {
     if (n == 0) return;
     if (ring_.write(p, n)) {
+        if (sessionBulk_.load(std::memory_order_relaxed)) {
+            // Pair with the reader between its availability check and sleep.
+            { std::lock_guard<std::mutex> guard(readyMutex_); }
+            ready_.notify_one();
+        }
         overflowing_.store(false, std::memory_order_relaxed);
         return;
     }
@@ -312,16 +348,19 @@ void StreamTransport::retire(Slot &s, int status, bool removedCheck)
     if (status == platform::kXferNoDevice) noDeviceSeen_.store(true, std::memory_order_release);
     // The device counts as removed when the session's last retirement is a
     // NO_DEVICE / CANCELLED / iso ERROR one. Our own cancellations don't count.
-    if (removedCheck && r == sessionTransfers_ && !cancelling_.load()) removed_.store(true, std::memory_order_release);
+    // A halted WinUSB pipe may cancel the remaining reads without unplugging.
+    if (removedCheck && r == sessionTransfers_ && !cancelling_.load() && !stallPending_.load())
+        removed_.store(true, std::memory_order_release);
     // Everything this needs from *this is read BEFORE the last in-flight count drops: a thread in
     // cancelAndWait (~StreamTransport, streamInit) may free the transport as soon as it sees 0.
     // The hooks only run when nobody is cancelling, i.e. nobody is waiting to destroy us.
     const bool cancelling = cancelling_.load();
     const bool noDevice = noDeviceSeen_.load();
+    const bool waitingForReader = stallPending_.load();
     const bool stopping = stopping_.load();
     s.inFlight.store(false, std::memory_order_release);
     const int left = inFlight_.fetch_sub(1, std::memory_order_acq_rel) - 1;
-    if (left == 0 && !cancelling) {
+    if (left == 0 && !cancelling && (!waitingForReader || noDevice)) {
         if (noDevice) {
             if (!hookFired_.exchange(true) && hooks_.deviceRemoved) hooks_.deviceRemoved();
         } else if (!stopping) {
@@ -368,6 +407,10 @@ void StreamTransport::handleCompletion(Slot &s)
 
     // A completed transfer stays counted in flight until it is resubmitted or retired.
     auto resubmitOrRetire = [&](int status) {
+        if (bulk && stallPending_.load(std::memory_order_acquire)) {
+            retire(s, status, false);
+            return;
+        }
         const int rc = submitRaw(s);
         if (rc != 0) {
             log("USB transfer callback", "Error: libusb_submit_transfer(%p) %d", static_cast<void *>(&x), rc);
@@ -414,7 +457,14 @@ void StreamTransport::handleCompletion(Slot &s)
         return;
     case platform::kXferCompleted:
         break;
-    default: // STALL and anything else
+    case platform::kXferStall:
+        if (bulk && !stopping && !retriedStall_.load()) {
+            stallPending_.store(true, std::memory_order_release);
+            log("USB transfer callback", "Bulk IN stalled; waiting for outstanding reads to drain");
+        }
+        retire(s, st, false);
+        return;
+    default:
         log("USB transfer callback", "Warning: USB transfer callback: transfer did not complete status = %d", st);
         retire(s, st, false);
         return;
@@ -474,12 +524,45 @@ void StreamTransport::handleCompletion(Slot &s)
     else resubmitOrRetire(st);
 }
 
+void StreamTransport::recoverBulkStall()
+{
+    // WinUSB can complete the rest of the batch as CANCELLED. Do not clear the
+    // halt from the libusb callback or reuse a buffer before the last retirement.
+    if (!stallPending_.load(std::memory_order_acquire) || inFlight_.load() != 0) return;
+    std::lock_guard<std::mutex> lock(lifecycle_);
+    if (!streaming_.load() || stopping_.load() || cancelling_.load() || noDeviceSeen_.load() ||
+        inFlight_.load() != 0 || !stallPending_.exchange(false)) return;
+
+    retriedStall_.store(true); // at most one recovery per session
+    const int rc = dev_->clearHalt(kStreamEndpoint);
+    if (rc == 0) {
+        retired_.store(0);
+        realign_.store(true);
+        // Keep the unread tail: gaps across recovery must remain observable.
+        for (int i = 0; i < sessionTransfers_; ++i) {
+            auto &slot = slots_[static_cast<std::size_t>(i)];
+            if (submitFirst(slot) != 0) {
+                stopping_.store(true);
+                cancelAndWait(timing_.cancelWaitMs);
+                break;
+            }
+        }
+        if (!stopping_.load()) {
+            log("USB read", "Bulk IN queue restarted after STALL");
+            return;
+        }
+    }
+    log("USB read", "Bulk IN recovery failed (clear_halt=%d)", rc);
+    if (!hookFired_.exchange(true) && hooks_.streamDied) hooks_.streamDied(platform::kXferStall);
+}
+
 int StreamTransport::waitFor(std::size_t n)
 {
     if (!dev_ || n == 0) return kReadFailed;
     // Up to readPolls sleeps; the removal flag is checked between them.
     for (unsigned sleeps = 1;; ++sleeps) {
         if (ring_.available() >= n) return kReadOk;
+        recoverBulkStall();
         sleepMs(timing_.readPollMs);
         if (sleeps >= timing_.readPolls) break;
         if (removed_.exchange(false, std::memory_order_acq_rel)) return kReadDeviceRemoved;
@@ -504,6 +587,18 @@ int StreamTransport::acquire(std::size_t n, PacketRing::Spans &spans)
     return ring_.peek(n, spans) ? kReadOk : kReadFailed;
 }
 
+void StreamTransport::waitForPackets(std::size_t packets, std::uint32_t wake)
+{
+    if (!sessionBulk_.load(std::memory_order_relaxed)) {
+        sleepMs(timing_.readPollMs);
+        return;
+    }
+    std::unique_lock<std::mutex> lock(readyMutex_);
+    ready_.wait_for(lock, std::chrono::milliseconds(timing_.readPollMs), [&] {
+        return ring_.available() / kPacketBytes >= packets || stopping_.load() || wake_.load() != wake;
+    });
+}
+
 int StreamTransport::peekPackets(std::size_t maxPackets, std::uint32_t timeoutMs, PacketRing::Spans &spans)
 {
     if (!dev_ || maxPackets == 0) return 0;
@@ -518,6 +613,7 @@ int StreamTransport::peekPackets(std::size_t maxPackets, std::uint32_t timeoutMs
         if (have >= maxPackets) return ring_.peek(maxPackets * kPacketBytes, spans) ? static_cast<int>(maxPackets) : -1;
         if (removed_.load(std::memory_order_acquire) || (noDeviceSeen_.load() && inFlight_.load() == 0)) return -1;
         if (wake_.load(std::memory_order_acquire) != w) return 0;
+        recoverBulkStall();
         if (stopping_.load(std::memory_order_acquire)) return 0;
         if (!waited) {
             t0 = std::chrono::steady_clock::now();
@@ -526,7 +622,7 @@ int StreamTransport::peekPackets(std::size_t maxPackets, std::uint32_t timeoutMs
             if (have > 0) return ring_.peek(have * kPacketBytes, spans) ? static_cast<int>(have) : -1;
             return 0;
         }
-        sleepMs(timing_.readPollMs);
+        waitForPackets(maxPackets, w);
     }
 }
 
@@ -546,6 +642,7 @@ int StreamTransport::readPackets(std::uint8_t *dst, std::size_t maxPackets, std:
         }
         if (removed_.load(std::memory_order_acquire) || (noDeviceSeen_.load() && inFlight_.load() == 0)) return -1;
         if (wake_.load(std::memory_order_acquire) != w) return 0;
+        recoverBulkStall();
         // A reader that arrives after stop() woke the others must not wait out
         // its timeout for a stream that is going away.
         if (stopping_.load(std::memory_order_acquire)) return 0;
@@ -555,7 +652,7 @@ int StreamTransport::readPackets(std::uint8_t *dst, std::size_t maxPackets, std:
         } else if (std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(timeoutMs)) {
             return 0;
         }
-        sleepMs(timing_.readPollMs);
+        waitForPackets(1, w);
     }
 }
 

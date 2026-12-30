@@ -24,7 +24,7 @@
 //    2  | iso  | 128 packets x 1024 B   | 131072 | 1000 ms
 //    3  | bulk | 196608 B               | 196608 | 4000 ms
 //
-// Always kNumTransfers transfers in flight on EP 0x81: 8, or OPENRSP_STREAM_TRANSFERS when the
+// With RAW_IO use kRawTransfers reads, otherwise kNumTransfers transfers in flight on EP 0x81: 8, or OPENRSP_STREAM_TRANSFERS when the
 // build defines it (the Web Client: 32, about 170 ms of data at 9.14 MS/s).
 // Completed iso packets contribute actual_length bytes each
 // (0, 1024 or 3072) to a 12 MiB ring; bulk transfers contribute the whole
@@ -51,10 +51,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace sdrplay {
@@ -65,6 +67,11 @@ namespace stream {
 #define OPENRSP_STREAM_TRANSFERS 8
 #endif
 constexpr int kNumTransfers = OPENRSP_STREAM_TRANSFERS;
+#if defined(_WIN32)
+constexpr int kRawTransfers = kNumTransfers * 8;
+#else
+constexpr int kRawTransfers = kNumTransfers;
+#endif
 constexpr std::size_t kPacketBytes = 1024;                  // one device packet: 16 B header + 1008 B payload
 constexpr std::size_t kTransferBufferBytes = 192 * 1024;    // per-transfer buffer
 constexpr std::size_t kRingBytes = 12 * 1024 * 1024;        // packet ring
@@ -148,7 +155,7 @@ public:
     }
     int alt() const { return alt_; }
     StreamGeometry geometry() const { return geometryForAlt(alt_); }
-    // Reset the ring, allocate + submit kNumTransfers transfers. 0 / 1.
+    // Reset the ring, allocate and submit the session queue. 0 / 1.
     int streamInit();
     // Stop resubmitting, wait (100 ms polls, <= 4000 ms) for all of them. 0 / 1.
     int streamUninit();
@@ -204,6 +211,9 @@ private:
     // streamUninit: polls every uninitPollMs (sleeping first) until no transfer is in
     // flight; false after uninitTimeoutMs.
     bool waitAllRetired();
+    void restoreBulkPolicy();
+    // Only the consumer may perform a blocking USB pipe reset.
+    void recoverBulkStall();
     void log(const char *func, const char *fmt, ...)
 #if defined(__GNUC__)
         __attribute__((format(printf, 3, 4)))
@@ -215,13 +225,21 @@ private:
     Timing timing_;
     int alt_ = 0;
     StreamGeometry geo_;
-    // kNumTransfers x kTransferBufferBytes, allocated on first streamInit: zero-copy device
+    std::mutex lifecycle_;
+    // A single DSP consumer waits for published bulk data.
+    std::mutex readyMutex_;
+    std::condition_variable ready_;
+    void waitForPackets(std::size_t packets, std::uint32_t wake);
+    std::atomic<bool> stallPending_{false};
+    std::atomic<bool> retriedStall_{false};
+    bool rawBulkIn_ = false; // control thread only
+    // kRawTransfers x kTransferBufferBytes, allocated on first streamInit: zero-copy device
     // memory when the backend has it
     // (dev_->allocStreamMemory), else ordinary memory (heapBuffers_).
     std::uint8_t *buffers_ = nullptr;
     bool devMemBuffers_ = false;
     std::unique_ptr<std::uint8_t[]> heapBuffers_;
-    std::array<Slot, kNumTransfers> slots_;
+    std::array<Slot, kRawTransfers> slots_;
     int sessionTransfers_ = 0;
     PacketRing ring_{kRingBytes};
 

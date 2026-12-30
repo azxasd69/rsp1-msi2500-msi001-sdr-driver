@@ -1,5 +1,5 @@
 # Windows tests use mock data and a private pipe, never the installed service.
-foreach(name IN ITEMS overload_diag fwdiag notch experimental_formats overload_stream kernels diag_ipc)
+foreach(name IN ITEMS overload_diag fwdiag notch experimental_formats overload_stream kernels bulk_policy diag_ipc)
   add_executable(test_${name} test_${name}.cpp)
   target_link_libraries(test_${name} PRIVATE sdrplay_core)
   add_test(NAME ${name} COMMAND test_${name})

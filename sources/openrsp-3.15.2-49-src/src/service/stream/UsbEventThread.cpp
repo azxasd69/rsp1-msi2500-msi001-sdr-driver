@@ -16,6 +16,7 @@
 
 #include "service/stream/UsbEventThread.h"
 
+#include "platform/Thread.h"
 #include <system_error>
 
 namespace sdrplay {
@@ -42,6 +43,10 @@ bool UsbEventThread::start()
     try {
         thread_ = std::thread([this]() {
             platform::setCurrentThreadNameOs("usbEvents"); // named: the iPad demo counts it as driver CPU
+            // Best effort: avoid delays replenishing the USB queue under CPU load.
+#if defined(_WIN32)
+            (void)platform::setCurrentThreadPriority(platform::ThreadPriority::High);
+#endif
             while (!stop_.load(std::memory_order_acquire)) {
                 pump_(kTimeoutMs);
                 passes_.fetch_add(1, std::memory_order_relaxed);

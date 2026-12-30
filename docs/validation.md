@@ -1,5 +1,22 @@
 # Build and validation report
 
+## v0.2.5 Windows Bulk streaming
+
+The x64 and x86 builds passed PE, 24-export API, static runtime and firmware manifest checks. Both architectures passed the offline driver tests, including the mock Bulk lifecycle test. It checks queue depth, fallback, complete reads, partial startup, bounded STALL recovery, unplug and shutdown. Firmware images are unchanged. The installers and rollback were not run on this host. Physical USB testing used the x64 service in console mode and its matching DLL.
+
+### RSP1 at 658 MHz
+
+One receiver, Windows x64, Intel EHCI via a hub, Bulk alt 3, 8 MS/s, 8 MHz bandwidth, zero IF, AGC off, gain reduction 38 dB, LNA state 0. A standalone client measured callback entry times and checked firstSampleNum modulo 2^32 after one second of warm-up. No DVB decoder ran. The 99.9th percentile reports time between callbacks, including scheduling delays. A late callback alone does not demonstrate missing samples.
+
+| Build and read queue | Measured seconds | Missing samples | Gaps | Callback p99.9, ms |
+| --- | ---: | ---: | ---: | ---: |
+| v0.2.4, ordinary reads | 120.01 | 5,290,676 | 2,718 | 22.18 |
+| Development RAW_IO, 8 reads | 125.01 | 688 | 4 | 9.11 |
+| Development RAW_IO, 16 reads | 180.01 | 115,444 | 8 | 19.77 |
+| Development RAW_IO, 32 reads | 180.01 | 748 | 5 | 19.40 |
+
+These runs used 196,608 bytes per read. The first 64-read run stopped delivering data after about 7.7 seconds. The client detected two seconds without progress and rejected the run. There was no USB status trace proving the cause. The shorter 49,152-byte reads tested in development increased loss and were dropped. Intermediate builds that changed presence checks also stalled and those changes were dropped. Queue depth alone does not establish reliability. Load and host scheduling varied between runs. Actual hardware STALL recovery, other receiver models, and DVB decoding remain unverified.
+
 ## v0.2.4 Windows release
 
 The x64 and x86 service and client builds passed the PE architecture, export, static runtime and firmware checks. Each architecture passed six offline C++ suites and 57 Rust tests. Both release panels reported API 3.15 and detected one receiver through the installed service. The new service was built offline. The installer and rollback were not run on the development host.
