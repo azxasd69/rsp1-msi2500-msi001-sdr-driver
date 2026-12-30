@@ -99,8 +99,12 @@ int main()
     if (read->length != size) return 21;
     std::memset(read->buffer, 0, size);
     read->actualLength = size;
-    dev.complete(platform::kXferCompleted);
-    if (transport.stats().bytesQueued != static_cast<std::uint64_t>(size) || transport.streamUninit()) return 22;
+    // The reader can be asleep when a full USB queue completes.
+    constexpr int burst = stream::kRawTransfers + 1;
+    for (int i = 0; i < burst; ++i) dev.complete(platform::kXferCompleted);
+    const auto stats = transport.stats();
+    if (stats.bytesQueued != static_cast<std::uint64_t>(size) * burst ||
+        stats.bytesDropped || stats.overflows || transport.streamUninit()) return 22;
     if (!dev.valid || dev.pending || dev.policy != std::vector<int>{size, 0}) return 2;
 
     dev.policy.clear();

@@ -27,7 +27,7 @@
 // With RAW_IO use kRawTransfers reads, otherwise kNumTransfers transfers in flight on EP 0x81: 8, or OPENRSP_STREAM_TRANSFERS when the
 // build defines it (the Web Client: 32, about 170 ms of data at 9.14 MS/s).
 // Completed iso packets contribute actual_length bytes each
-// (0, 1024 or 3072) to a 12 MiB ring; bulk transfers contribute the whole
+// (0, 1024 or 3072) to the packet ring; bulk transfers contribute the whole
 // buffer, the first one after streamInit (or after an error) checked for a
 // half-packet (512-byte) misalignment. The reader takes kReadChunkBytes (384
 // packets) at a time: Protocol::resyncToggles during Init, then the DSP thread.
@@ -74,7 +74,12 @@ constexpr int kRawTransfers = kNumTransfers;
 #endif
 constexpr std::size_t kPacketBytes = 1024;                  // one device packet: 16 B header + 1008 B payload
 constexpr std::size_t kTransferBufferBytes = 192 * 1024;    // per-transfer buffer
-constexpr std::size_t kRingBytes = 12 * 1024 * 1024;        // packet ring
+// Preserve the original 12 MiB processing budget beyond a full Windows RAW_IO queue.
+constexpr std::size_t kRingBytes = 12 * 1024 * 1024
+#if defined(_WIN32)
+    + static_cast<std::size_t>(kRawTransfers) * kTransferBufferBytes
+#endif
+    ;
 constexpr std::size_t kReadChunkBytes = 384 * kPacketBytes; // packet fetch / Protocol::resyncToggles
 constexpr std::uint8_t kStreamEndpoint = 0x81;
 constexpr int kBulkAlt = 3;

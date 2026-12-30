@@ -1,12 +1,12 @@
 # RSP1 SDR Driver v0.2.5 for Windows
 
-**Hardware test warning.** The first 64-read run on an RSP1 via an Intel EHCI hub stopped delivering samples after about 7.7 seconds at 658 MHz and 8 MS/s. An earlier 32-read build lost 748 samples in 180 seconds. Keep [v0.2.4](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) available for rollback.
+**Hardware test warning.** The first 64-read development run on an RSP1 via an Intel EHCI hub stopped delivering samples after about 7.7 seconds at 658 MHz and 8 MS/s. An earlier 32-read build lost 748 samples in 180 seconds. Keep [v0.2.4](https://github.com/azxasd69/rsp1-msi2500-msi001-sdr-driver/releases/tag/v0.2.4) available for rollback.
 
 ## USB streaming improvements
 
-- Windows Bulk mode uses WinUSB RAW_IO when the endpoint supports the requested size and packet alignment. The default queue holds 64 reads of 196,608 bytes. Unsupported devices retain the original eight ordinary reads.
+- Windows Bulk mode uses WinUSB RAW_IO when the endpoint supports the requested size and packet alignment. The default queue holds 64 reads of 196,608 bytes. The Windows packet ring holds 24 MiB, allowing a full 12 MiB queue to complete with room left for processing. Unsupported devices retain the original eight ordinary reads.
 - The USB event thread requests above-normal priority. The service wakes the DSP reader when a Bulk transfer supplies data. Callback sizes and the API 3.15 ABI are unchanged.
-- After a Bulk endpoint STALL the reader can clear the halt once after all pending reads retire. The sample counters still expose discontinuities. Recovery is covered by a mock test only.
+- After a Bulk endpoint STALL the reader can clear the halt once after all pending reads retire. The sample counters still expose discontinuities. An RSP1 test recovered from an isolated STALL with lost samples. Repeated stalls can require restarting reception.
 
 ## Choose a Windows package
 
